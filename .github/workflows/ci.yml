@@ -1,14 +1,13 @@
 name: OcbCustomTextures
 
 on:
-  create:
-    tags:
-      - "[0-9]+.[0-9]+.[0-9]+"
   push:
     branches:
       - master
       - develop
       - main
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
 
 jobs:
 
@@ -22,9 +21,9 @@ jobs:
     - name: Call 7D2D compiler action
       uses: OCB7D2D/OcbModCompiler@master
       with:
-        v7d2d: 'V2.0'
+        v7d2d: 'V2.1'
         name: "OcbCustomTextures"
         version: "${{ github.ref_name }}"
         token: "${{ secrets.GITHUB_TOKEN }}"
         OCBTOKEN: "${{ secrets.OCBTOKEN }}"
-        release: ${{ github.event_name == 'create' && github.event.ref_type == 'tag' }}
+        release: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
