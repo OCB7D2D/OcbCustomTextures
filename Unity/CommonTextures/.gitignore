@@ -4,7 +4,14 @@
 Temp/
 UserSettings/
 ProjectSettings/
-Packages/
+!/ProjectSettings/
+/ProjectSettings/*
+!/ProjectSettings/TagManager.asset
+!/ProjectSettings/GraphicsSettings.asset
+!/ProjectSettings/ProjectSettings.asset
+!/ProjectSettings/ProjectVersion.txt
+/Packages/*
+!/Packages/manifest.json
 PackageCache/
 obj/
 Logs/
