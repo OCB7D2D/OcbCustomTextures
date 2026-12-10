@@ -238,7 +238,7 @@ These seem implemented fully, but unused for now!
 
 ## Changelog
 
-### Unreleased
+### Version 0.9.0
 
 - Adjust code to use APIs publicized by 7D2D V3.4
 - Remove obsolete Harmony reflection proxy helpers
