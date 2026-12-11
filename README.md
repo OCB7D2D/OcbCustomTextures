@@ -242,6 +242,9 @@ These seem implemented fully, but unused for now!
 
 - Adjust code to use APIs publicized by 7D2D V3.4
 - Remove obsolete Harmony reflection proxy helpers
+- Improve texture patch reliability and resource cleanup
+- Validate bundled grass textures and texture mipmap bounds
+- Parse texture UV coordinates without culture-dependent decimal handling
 - Migrate the Visual Studio project to SDK-style .NET
 - Rebuild when ModInfo.xml changes in Visual Studio or MSBuild
 - Build with MSBuild and derive assembly versions from ModInfo.xml

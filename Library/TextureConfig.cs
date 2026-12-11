@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Globalization;
 using System.Xml.Linq;
 using UnityEngine;
 
@@ -82,10 +83,10 @@ public class TextureConfig
         props.ParseBool("Hidden", ref Hidden);
         props.ParseInt("SortIndex", ref SortIndex);
 
-        tiling.uv.x = xml.HasAttribute("x") ? float.Parse(xml.GetAttribute("x")) : 0;
-        tiling.uv.y = xml.HasAttribute("y") ? float.Parse(xml.GetAttribute("y")) : 0;
-        tiling.uv.width = xml.HasAttribute("w") ? float.Parse(xml.GetAttribute("w")) : 1;
-        tiling.uv.height = xml.HasAttribute("h") ? float.Parse(xml.GetAttribute("h")) : 1;
+        tiling.uv.x = xml.HasAttribute("x") ? float.Parse(xml.GetAttribute("x"), CultureInfo.InvariantCulture) : 0;
+        tiling.uv.y = xml.HasAttribute("y") ? float.Parse(xml.GetAttribute("y"), CultureInfo.InvariantCulture) : 0;
+        tiling.uv.width = xml.HasAttribute("w") ? float.Parse(xml.GetAttribute("w"), CultureInfo.InvariantCulture) : 1;
+        tiling.uv.height = xml.HasAttribute("h") ? float.Parse(xml.GetAttribute("h"), CultureInfo.InvariantCulture) : 1;
         tiling.blockW = xml.HasAttribute("blockw") ? int.Parse(xml.GetAttribute("blockw")) : 1;
         tiling.blockH = xml.HasAttribute("blockh") ? int.Parse(xml.GetAttribute("blockh")) : 1;
 

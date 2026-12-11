@@ -148,6 +148,14 @@ public static class GrassTextures
         var AlbedoAtlas = LoadTexture(OcbCustomTextures.GrassBundle, "ta_grass", out int _) as Texture2D;
         var NormalAtlas = LoadTexture(OcbCustomTextures.GrassBundle, "ta_grass_n", out int _) as Texture2D;
         var AostAtlas = LoadTexture(OcbCustomTextures.GrassBundle, "ta_grass_s", out int _) as Texture2D;
+        if (AlbedoAtlas == null || NormalAtlas == null || AostAtlas == null)
+        {
+            Log.Error("Can't patch grass atlas: bundled source texture is missing");
+            OcbCustomTextures.ReleaseTexture(AlbedoAtlas, null, false);
+            OcbCustomTextures.ReleaseTexture(NormalAtlas, null, false);
+            OcbCustomTextures.ReleaseTexture(AostAtlas, null, false);
+            return;
+        }
 
         // OcbTextureDumper.DumpTexure("exports/ta_grass.png", AlbedoAtlas);
         // OcbTextureDumper.DumpTexure("exports/ta_grass_n.png", NormalAtlas);

@@ -63,6 +63,8 @@ public class TextureAssetUrl
             texture.width,
             texture.height,
             texture.GetPixels(0));
+        if (!Path.IsBundle)
+            UnityEngine.Object.Destroy(texture);
     }
 
     // ####################################################################

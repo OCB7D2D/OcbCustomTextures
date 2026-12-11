@@ -1,7 +1,6 @@
 ﻿using HarmonyLib;
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Xml.Linq;
@@ -97,17 +96,20 @@ public static class OpaqueTextures
     static void InitOpaqueConfig()
     {
         var opaque = MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
-        var opaqueAtlas = opaque.textureAtlas as TextureAtlasBlocks;
-        if (builtinOpaques == -1 && opaqueAtlas.diffuseTexture != null)
-            builtinOpaques = (opaqueAtlas.diffuseTexture as Texture2DArray).depth;
-        var textures = OpaqueConfigs.Values.ToList();
         if (opaque == null) throw new Exception("MESH MISSING");
         var atlas = opaque.textureAtlas as TextureAtlasBlocks;
         if (atlas == null) throw new Exception("INVALID ATLAS TYPE");
-        // ToDo: Resize UvMapping in once go here!?
-        for (int i = 0; i < textures.Count; i++)
+        var opaqueAtlas = atlas;
+        if (builtinOpaques == -1)
         {
-            TextureConfig cfg = textures[i];
+            if (opaqueAtlas.diffuseTexture is Texture2DArray diffuse)
+                builtinOpaques = diffuse.depth;
+            else
+                throw new Exception("Diffuse not a texture2Darray!");
+        }
+        // ToDo: Resize UvMapping in once go here!?
+        foreach (TextureConfig cfg in OpaqueConfigs.Values)
+        {
             if (ushort.TryParse(cfg.ID, out ushort idx))
             {
                 // overwrite existing texture with new patch
@@ -189,16 +191,15 @@ public static class OpaqueTextures
             throw new Exception("Normal not a texture2Darray!");
         if (!(atlas.specularTexture is Texture2DArray spec2Darr))
             throw new Exception("Specular not a texture2Darray!");
-        // Create command buffer to execute in background
         var cmds = new CommandBuffer();
-        cmds.SetExecutionFlags(CommandBufferExecutionFlags.AsyncCompute);
         var diff2Dcpy = ApplyDiffuseTextures(diff2Darr, cmds);
         var norm2Dcpy = ApplyNormalTextures(norm2Darr, cmds);
         var spec2Dcpy = ApplySpecularTexture(spec2Darr, cmds);
-        var old = QualitySettings.globalTextureMipmapLimit;
-        QualitySettings.globalTextureMipmapLimit = 0;
-        Graphics.ExecuteCommandBufferAsync(cmds, ComputeQueueType.Default);
-        QualitySettings.globalTextureMipmapLimit = old;
+        using (ResetQualitySettings reset = new ResetQualitySettings())
+        {
+            Graphics.ExecuteCommandBuffer(cmds);
+        }
+        cmds.Release();
         // Post patch, since our xml config is loaded too late
         OcbCustomTextures.ReleaseTexture(diff2Darr, diff2Dcpy);
         opaque.TexDiffuse = atlas.diffuseTexture = diff2Dcpy;
@@ -279,9 +280,9 @@ public static class OpaqueTextures
         using (ResetQualitySettings reset = new ResetQualitySettings())
         { 
             var cmds = new CommandBuffer();
-            cmds.SetExecutionFlags(CommandBufferExecutionFlags.AsyncCompute);
             var patched = apply(texture, cmds);
-            Graphics.ExecuteCommandBufferAsync(cmds, ComputeQueueType.Default);
+            Graphics.ExecuteCommandBuffer(cmds);
+            cmds.Release();
             OcbCustomTextures.ReleaseTexture(texture, patched);
             Log.Out("Patched: {0}", patched);
             return patched;
