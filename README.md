@@ -240,6 +240,8 @@ These seem implemented fully, but unused for now!
 
 ### Unreleased
 
+- Adjust code to use APIs publicized by 7D2D V3.4
+- Remove obsolete Harmony reflection proxy helpers
 - Migrate the Visual Studio project to SDK-style .NET
 - Rebuild when ModInfo.xml changes in Visual Studio or MSBuild
 - Build with MSBuild and derive assembly versions from ModInfo.xml
