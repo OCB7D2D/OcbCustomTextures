@@ -22,24 +22,23 @@ if not "%1"=="" (
 echo create %VERSION%
 
 xcopy *.xml build\%NAME%\
+if errorlevel 1 exit /B %ERRORLEVEL%
 xcopy *.md build\%NAME%\
+if errorlevel 1 exit /B %ERRORLEVEL%
 xcopy *.dll build\%NAME%\
+if errorlevel 1 exit /B %ERRORLEVEL%
 xcopy Config build\%NAME%\Config\ /S
+if errorlevel 1 exit /B %ERRORLEVEL%
 xcopy Resources build\%NAME%\Resources\ /S
-xcopy UIAtlases build\%NAME%\UIAtlases\ /S
-
-REM xcopy BepInEx build\%NAME%\BepInEx\ /S
-REM xcopy patchers\*.dll build\%NAME%\patchers\
-REM xcopy 98-install-bepinex.sh build\%NAME%\
-REM xcopy 98-install-bepinex.bat build\%NAME%\
-REM xcopy 99-uninstall-bepinex.sh build\%NAME%\
-REM xcopy 99-uninstall-bepinex.bat build\%NAME%\
+if errorlevel 1 exit /B %ERRORLEVEL%
+if exist UIAtlases\ xcopy UIAtlases build\%NAME%\UIAtlases\ /S
+if exist UIAtlases\ if errorlevel 1 exit /B %ERRORLEVEL%
 
 cd build
-echo Packaging %NAME%-%VERSION%.zip
-powershell Compress-Archive %NAME% %NAME%-%VERSION%-V2.0.zip -Force
+echo Packaging %NAME%-%VERSION%-V3.4.zip
+powershell Compress-Archive %NAME% %NAME%-%VERSION%-V3.4.zip -Force -ErrorAction Stop
+SET RV=%ERRORLEVEL%
 cd ..
 
-SET RV=%ERRORLEVEL%
-if "%CI%"=="" pause
+if not defined CI pause
 exit /B %RV%

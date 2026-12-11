@@ -1,4 +1,4 @@
-# OCB Core Mod for Custom Texture Atlas  - 7 Days to Die (V2.1) Addon
+# OCB Core Mod for Custom Texture Atlas  - 7 Days to Die (V3.4) Addon
 
 This mod doesn't do much on it's own, but it allows other mods to
 add custom (opaque) block paints and grass/plant textures.
@@ -222,19 +222,7 @@ See https://github.com/OCB7D2D/OcbCustomTexturesPlants for more info
 
 ## Custom Terrain Textures
 
-All custom terrain features will be moved to my new [MicroSplat core mod][7].  
-Note that at the time of writing this, that work hasn't been released yet.
-
-See https://github.com/OCB7D2D/OcbMicroSplat
-
-## Further notes
-
-Vanilla has two additional configs for paints:
-
-- string LockedByPerk;
-- ushort RequiredLevel;
-
-These seem implemented fully, but unused for now!
+Custom terrain textures are provided by the [OcbMicroSplat core mod][7].
 
 ## Changelog
 
@@ -304,7 +292,7 @@ These seem implemented fully, but unused for now!
 [4]: https://github.com/OCB7D2D/OcbCustomTexturesPaints
 [5]: https://gitlab.com/sphereii/SphereII-Mods/-/archive/master/SphereII-Mods-master.zip?path=SphereII%20Legacy%20Distant%20Terrain
 [6]: https://assetstore.unity.com/packages/tools/terrain/microsplat-96478
-[7]: https://github.com/OCB7D2D/OcbMicroOcbCustomTexturesSplat
+[7]: https://github.com/OCB7D2D/OcbMicroSplat
 [8]: https://github.com/OCB7D2D/UnityTextureChannelPacker
 [9]: https://github.com/OCB7D2D/OcbCustomTextures/actions/workflows/ci.yml
 [10]: https://github.com/OCB7D2D/OcbCustomTextures/actions/workflows/ci.yml/badge.svg
