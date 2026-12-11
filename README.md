@@ -238,6 +238,12 @@ These seem implemented fully, but unused for now!
 
 ## Changelog
 
+### Unreleased
+
+- Migrate the Visual Studio project to SDK-style .NET
+- Rebuild when ModInfo.xml changes in Visual Studio or MSBuild
+- Build with MSBuild and derive assembly versions from ModInfo.xml
+
 ### Version 0.8.0
 
 - Update for 7D2D V2.0 exp (b285)
