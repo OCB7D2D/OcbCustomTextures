@@ -167,18 +167,26 @@ public static class OcbTextureUtils
         var copy = new Texture2DArray(array.width, array.height,
             size, array.graphicsFormat, TextureCreationFlags.MipChain,
             array.mipmapCount);
-        // Keep readable state same as original
-        if (!array.isReadable) copy.Apply(false, true);
-        copy.filterMode = array.filterMode;
-        if (!copy.name.Contains("extended_"))
-            copy.name = "extended_" + array.name;
-        // Copy old textures to new copy (any better way?)
-        for (int i = 0; i < Mathf.Min(array.depth, size); i++)
-            cmd.CopyTexture(array, i, copy, i);
-        // Optionally destroy the original object
-        if (destroy) UnityEngine.Object.Destroy(array);
-        // Return the copy
-        return copy;
+        try
+        {
+            // Keep readable state same as original
+            if (!array.isReadable) copy.Apply(false, true);
+            copy.filterMode = array.filterMode;
+            if (!copy.name.Contains("extended_"))
+                copy.name = "extended_" + array.name;
+            // Copy old textures to new copy (any better way?)
+            for (int i = 0; i < Mathf.Min(array.depth, size); i++)
+                cmd.CopyTexture(array, i, copy, i);
+            // Optionally destroy the original object
+            if (destroy) UnityEngine.Object.Destroy(array);
+            // Return the copy
+            return copy;
+        }
+        catch
+        {
+            UnityEngine.Object.Destroy(copy);
+            throw;
+        }
     }
 
     // ####################################################################
@@ -223,19 +231,47 @@ public static class OcbTextureUtils
         Texture dst, int dstidx,
         Texture src, int srcidx = 0)
     {
+        if (dst == null || src == null)
+        {
+            Log.Error("Can't patch texture: destination or source is missing");
+            return;
+        }
+        if (dstidx < 0)
+        {
+            Log.Error("Can't patch texture: invalid destination index {0}", dstidx);
+            return;
+        }
+        if (src is Texture2DArray srcArray &&
+            (srcidx < 0 || srcidx >= srcArray.depth))
+        {
+            Log.Error("Can't patch texture: invalid source array index {0}", srcidx);
+            return;
+        }
         var offset = GetMipMapOffset();
         // Copy all mips individually, could optimize ideal case
         // Given that we don't do this often, not much to gain
+        if (offset >= src.mipmapCount)
+        {
+            Log.Error("Texture quality mipmap offset {0} exceeds source mipmaps {1}",
+                offset, src.mipmapCount);
+            return;
+        }
         if (dst.isReadable && src.isReadable)
         {
             for (int m = 0; m < dst.mipmapCount; m++)
-                SetPixelData(GetPixelData(src, srcidx, offset + m), dst, dstidx, m);
+            {
+                int sourceMip = Math.Min(offset + m, src.mipmapCount - 1);
+                SetPixelData(GetPixelData(src, srcidx, sourceMip), dst, dstidx, m);
+            }
             ApplyPixelData(dst, false, false);
         }
         else
         {
-            for (int m = 0; m < dst.mipmapCount; m++) cmds.
-                CopyTexture(src, srcidx, m + offset, dst, dstidx, m);
+            for (int m = 0; m < dst.mipmapCount; m++)
+            {
+                int sourceMip = Math.Min(offset + m, src.mipmapCount - 1);
+                cmds.CopyTexture(src, srcidx, sourceMip, dst, dstidx, m);
+            }
         }
     }
 
