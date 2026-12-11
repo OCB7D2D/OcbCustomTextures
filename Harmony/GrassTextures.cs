@@ -118,12 +118,12 @@ public static class GrassTextures
         Texture2D aost = new Texture2D(dw, dh, TextureFormat.RGBA32, true, false);
 
         // Mark the name to indicate CPU texture for unload
-        if (!grass.TexDiffuse.name.StartsWith("extended_"))
-            albedo.name = "extended_" + grass.TexDiffuse.name;
-        if (!grass.TexNormal.name.StartsWith("extended_"))
-            normal.name = "extended_" + grass.TexNormal.name;
-        if (!grass.TexSpecular.name.StartsWith("extended_"))
-            aost.name = "extended_" + grass.TexSpecular.name;
+        albedo.name = grass.TexDiffuse.name.StartsWith("extended_") ?
+            grass.TexDiffuse.name : "extended_" + grass.TexDiffuse.name;
+        normal.name = grass.TexNormal.name.StartsWith("extended_") ?
+            grass.TexNormal.name : "extended_" + grass.TexNormal.name;
+        aost.name = grass.TexSpecular.name.StartsWith("extended_") ?
+            grass.TexSpecular.name : "extended_" + grass.TexSpecular.name;
 
         // Do all the manipulation on the CPU as that seems to be the easiest was
         // to get this all working. I tried hard to all this on the GPU, as that should

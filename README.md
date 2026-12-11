@@ -226,6 +226,10 @@ Custom terrain textures are provided by the [OcbMicroSplat core mod][7].
 
 ## Changelog
 
+### Unreleased
+
+- Restore compatibility with 7 Days to Die V3.4.
+
 ### Version 0.8.0
 
 - Update for 7D2D V2.0 exp (b285)

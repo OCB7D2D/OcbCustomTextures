@@ -128,7 +128,7 @@ public class OcbCustomTextures : IModApi
     [HarmonyPatch(typeof(MeshDescription), "Unload")]
     static class MeshDescriptionUnload
     {
-        static bool Prefix(Texture tex)
+        static bool Prefix(ref Texture tex)
         {
             if (tex == null) return true;
             return !tex.name.StartsWith("extended_");
