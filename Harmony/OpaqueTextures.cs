@@ -63,7 +63,7 @@ public static class OpaqueTextures
 
     static int GetFreePaintID()
     {
-        for (var i = 0; i < BlockTextureData.list.Length; i++)
+        for (var i = 1; i < BlockTextureData.list.Length; i++)
             if (BlockTextureData.list[i] == null) return i;
         throw new Exception("No more free Paint IDs");
     }
@@ -108,6 +108,8 @@ public static class OpaqueTextures
                 throw new Exception("Diffuse not a texture2Darray!");
         }
         // ToDo: Resize UvMapping in once go here!?
+        if (BlockTextureData.list.Length < ExtendedPaintIds.PaintIdCapacity)
+            Array.Resize(ref BlockTextureData.list, ExtendedPaintIds.PaintIdCapacity);
         foreach (TextureConfig cfg in OpaqueConfigs.Values)
         {
             if (ushort.TryParse(cfg.ID, out ushort idx))

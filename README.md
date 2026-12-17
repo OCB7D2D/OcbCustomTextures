@@ -20,6 +20,11 @@ Only clone or download the repo if you know what you do!
 
 ## Custom Block Paints
 
+Paint IDs from 1 to 1023 are supported; ID 0 remains reserved for unpainted
+faces. Existing world paint data keeps its original encoding until changed.
+High IDs are also supported for `ImposterExchange` texture overrides in prefab
+and runtime imposter generation.
+
 Block paints are internally handled by a [`Texture2DArray`][1], which
 is only available since recent times (e.g. [OpenGL 3][2]). This means
 we have some limitations here, as every texture in the array must be
@@ -237,6 +242,10 @@ Vanilla has two additional configs for paints:
 These seem implemented fully, but unused for now!
 
 ## Changelog
+
+### Unreleased
+
+- Increase the supported paint ID range to 1023 while retaining old world data
 
 ### Version 0.9.0
 
