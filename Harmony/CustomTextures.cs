@@ -154,15 +154,23 @@ public class OcbCustomTextures : IModApi
         if (org == null) return;
         if (addressable)
         {
-            Log.Out("[OcbCustomTextures] Release: {0}", org);
             if (!org.name.StartsWith("extended_"))
+            {
+                #if DEBUG
+                Log.Out("[OcbCustomTextures] Release: {0}", org);
+                #endif
                 LoadManager.ReleaseAddressable(org);
+            }
         }
         else
         {
-            Log.Out("[OcbCustomTextures] Unload: {0}", org);
             if (!org.name.StartsWith("extended_"))
+            {
+                #if DEBUG
+                Log.Out("[OcbCustomTextures] Unload: {0}", org);
+                #endif
                 Resources.UnloadAsset(org);
+            }
         }
     }
 

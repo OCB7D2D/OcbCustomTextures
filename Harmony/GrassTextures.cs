@@ -225,6 +225,7 @@ public static class GrassTextures
         // This saves us from mapping the UV coordinates back to tile position to copy from.
         // Hard coding all this also makes it more resilitent to potential rounding errors.
         var size = new Vector2i(576, 576);
+        int customCount = 0;
         for (int i = 0; i < Tilings.List.Count; i++)
         {
             TilingSource tile = Tilings.List[i];
@@ -242,6 +243,7 @@ public static class GrassTextures
                 texture.Cfg.Albedo.CopyTo(albedo, to.x + 32, to.y + 32);
                 texture.Cfg.Normal.CopyTo(normal, to.x + 32, to.y + 32);
                 texture.Cfg.Specular.CopyTo(aost, to.x + 32, to.y + 32);
+                customCount++;
             }
         }
 
@@ -270,9 +272,7 @@ public static class GrassTextures
         // OcbTextureDumper.DumpTexure("exports/patched_grass_n.png", normal);
         // OcbTextureDumper.DumpTexure("exports/patched_grass_s.png", aost);
 
-        Log.Out("Unload custom atlas loaded for patching");
-
-        Log.Out("Unload original as replaced with patched atlas");
+        Log.Out("[OcbCustomTextures] Releasing temporary grass source atlases.");
 
         OcbCustomTextures.ReleaseTexture(grass.TexDiffuse, albedo, false);
         OcbCustomTextures.ReleaseTexture(grass.TexNormal, normal, false);
@@ -286,6 +286,9 @@ public static class GrassTextures
         grass.material.SetTexture("_Albedo", albedo);
         grass.material.SetTexture("_Normal", normal);
         grass.material.SetTexture("_Gloss_AO_SSS", aost);
+
+        Log.Out("[OcbCustomTextures] Replaced grass atlas ({0}x{1}) with {2} custom textures.",
+            albedo.width, albedo.height, customCount);
     }
 
     // ####################################################################

@@ -103,7 +103,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         }
         else if (atlas.diffuseTexture != null)
         {
-            Log.Warning("atlas.diffuseTexture has unknown type");
+            Log.Warning("[OcbCustomTextures] Albedo texture atlas has unknown type");
         }
 
         if (atlas.normalTexture is Texture2DArray norm)
@@ -123,7 +123,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         }
         else if (atlas.normalTexture != null)
         {
-            Log.Warning("atlas.normalTexture has unknown type");
+            Log.Warning("[OcbCustomTextures] Normal texture atlas has unknown type");
         }
 
         if (atlas.specularTexture is Texture2DArray spec)
@@ -155,7 +155,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         }
         else if (atlas.specularTexture != null)
         {
-            Log.Warning("atlas.specularTexture has unknown type");
+            Log.Warning("[OcbCustomTextures] Specular texture atlas has unknown type");
         }
         /*
         if (atlas.occlusionTexture is Texture2DArray occl)

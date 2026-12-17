@@ -50,6 +50,7 @@ public static class PaintTextures
             var texture = new TextureConfig(el, props);
             PaintConfigs[texture.ID] = texture;
         }
+        PaintIdMappings.PrepareForLoad();
     }
 
     // ####################################################################
@@ -70,9 +71,83 @@ public static class PaintTextures
 
     static int GetFreePaintID()
     {
-        for (var i = 0; i < BlockTextureData.list.Length; i++)
-            if (BlockTextureData.list[i] == null) return i;
+        for (var i = 1; i < BlockTextureData.list.Length; i++)
+            if (BlockTextureData.list[i] == null && !PaintIdMappings.IsReserved(i))
+                return i;
         throw new Exception("No more free Paint IDs");
+    }
+
+    static TextureAtlasBlocks missingPaintAtlas;
+    static ushort missingPaintTextureID;
+
+    static ushort GetMissingPaintTextureID(TextureAtlasBlocks atlas)
+    {
+        int textureID;
+        if (missingPaintAtlas == atlas &&
+            missingPaintTextureID < atlas.uvMapping.Length)
+            textureID = missingPaintTextureID;
+        else
+        {
+            if (atlas.uvMapping.Length > ushort.MaxValue)
+                throw new Exception("No free UV mapping ID for missing paints");
+            textureID = atlas.uvMapping.Length;
+            Array.Resize(ref atlas.uvMapping, textureID + 1);
+            missingPaintAtlas = atlas;
+            missingPaintTextureID = (ushort)textureID;
+        }
+
+        atlas.uvMapping[textureID] = new UVRectTiling
+        {
+            uv = new Rect(0f, 0f, 1f, 1f),
+            blockW = 1,
+            blockH = 1,
+            color = Color.white,
+            index = builtinPaints + PaintsAdded,
+            textureName = "missing_paint"
+        };
+        return (ushort)textureID;
+    }
+
+    static void AddMissingPaints(TextureAtlasBlocks atlas,
+        HashSet<int> activePaintIds)
+    {
+        var missingPaintIds = new List<int>();
+        for (int paintId = 1; paintId < ExtendedPaintIds.PaintIdCapacity; paintId++)
+        {
+            string name = PaintIdMappings.GetNameForId(paintId);
+            if (PaintIdMappings.IsCustomPaintName(name) &&
+                !activePaintIds.Contains(paintId))
+            {
+                if (BlockTextureData.list[paintId] != null)
+                    throw new InvalidOperationException(string.Format(
+                        "Removed custom paint ID {0} collides with an existing paint.", paintId));
+                missingPaintIds.Add(paintId);
+            }
+        }
+        if (missingPaintIds.Count == 0)
+        {
+            MissingPaintTexture.ClearRequirement();
+            return;
+        }
+
+        MissingPaintTexture.Require();
+        ushort textureID = GetMissingPaintTextureID(atlas);
+        PaintsAdded++;
+        foreach (int paintId in missingPaintIds)
+        {
+            new BlockTextureData
+            {
+                Name = "OcbCustomTextures_MissingPaint",
+                LocalizedName = "Missing custom paint",
+                Group = "OcbCustomTextures",
+                Hidden = true,
+                PaintCost = 1,
+                TextureID = textureID,
+                ID = paintId
+            }.Init();
+        }
+        Log.Warning("[OcbCustomTextures] Reserved {0} removed custom paint IDs with a missing-paint fallback.",
+            missingPaintIds.Count);
     }
 
     private static ushort PatchAtlasBlocks(MeshDescription mesh, TextureConfig tex)
@@ -85,7 +160,7 @@ public static class PaintTextures
         ushort textureID = (ushort)atlas.uvMapping.Length;
         if (!UvMap.ContainsKey(tex.ID)) UvMap[tex.ID] = textureID;
         else if (UvMap[tex.ID] != textureID) Log.Warning(
-                 "Overwriting texture key {0}", tex.ID);
+                 "[OcbCustomTextures] Overwriting texture key {0}", tex.ID);
         if (atlas.uvMapping.Length < textureID + 1)
             Array.Resize(ref atlas.uvMapping, textureID + 1);
         atlas.uvMapping[textureID] = tex.tiling;
@@ -107,7 +182,8 @@ public static class PaintTextures
         var atlas = paint.textureAtlas as TextureAtlasBlocks;
         if (atlas == null) throw new Exception("INVALID ATLAS TYPE");
         var paintAtlas = atlas;
-        if (builtinPaints == -1)
+        bool isDedicatedServer = GameManager.IsDedicatedServer;
+        if (builtinPaints == -1 && !isDedicatedServer)
         {
             if (paintAtlas.diffuseTexture is Texture2DArray albedo)
                 builtinPaints = albedo.depth;
@@ -115,6 +191,9 @@ public static class PaintTextures
                 throw new Exception("Albedo not a texture2Darray!");
         }
         // ToDo: Resize UvMapping in once go here!?
+        if (BlockTextureData.list.Length < ExtendedPaintIds.PaintIdCapacity)
+            Array.Resize(ref BlockTextureData.list, ExtendedPaintIds.PaintIdCapacity);
+        var activePaintIds = new HashSet<int>();
         foreach (TextureConfig cfg in PaintConfigs.Values)
         {
             if (long.TryParse(cfg.ID, System.Globalization.NumberStyles.Integer,
@@ -139,8 +218,8 @@ public static class PaintTextures
                     throw new ArgumentOutOfRangeException(nameof(cfg.PaintCost),
                         cfg.PaintCost, "PaintCost must be between 0 and 65535.");
 
-                // Create new texture and assign new index
-                cfg.tiling.index = builtinPaints + PaintsAdded;
+                // Dedicated servers need paint IDs, but do not render atlas slices.
+                cfg.tiling.index = isDedicatedServer ? 0 : builtinPaints + PaintsAdded;
                 var data = new BlockTextureData
                 {
                     Name = cfg.Name,
@@ -150,14 +229,21 @@ public static class PaintTextures
                     PaintCost = (ushort)cfg.PaintCost,
                     TextureID = PatchAtlasBlocks(paint, cfg),
                     LocalizedName = Localization.Get(cfg.Name),
-                    ID = GetFreePaintID()
+                    ID = PaintIdMappings.GetOrAllocatePaintId(cfg.ID, GetFreePaintID)
                 };
+                if (BlockTextureData.list[data.ID] != null)
+                    throw new InvalidOperationException(string.Format(
+                        "Custom paint '{0}' maps to occupied paint ID {1}.", cfg.ID, data.ID));
                 PaintsAdded += cfg.Length;
                 // Assign to static BlockTextureData.list
                 // BlockTextureData.list[data.ID] = data;
                 data.Init(); // does exactly the same
+                activePaintIds.Add(data.ID);
             }
         }
+        if (!isDedicatedServer)
+            AddMissingPaints(paintAtlas, activePaintIds);
+        PaintIdMappings.Save();
         // Patch textures right away
         // Re-Do when options change
         PatchCustomPaints();
@@ -199,7 +285,7 @@ public static class PaintTextures
 
     private static void PatchCustomPaints()
     {
-        if (PaintConfigs.Count == 0) return;
+        if (PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired) return;
         if (GameManager.IsDedicatedServer) return;
         var paint = MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
         // ToDo: Resize UvMapping in once go here!?
@@ -255,11 +341,17 @@ public static class PaintTextures
 
             // Post patch, since our xml config is loaded too late
             OcbCustomTextures.ReleaseTexture(albedo2Darr, albedo2Dcpy);
-            Log.Out("Set Opaque albedo: {0}", paint.TexDiffuse);
+            #if DEBUG
+            Log.Out("[OcbCustomTextures] Set albedo: {0}", paint.TexDiffuse);
+            #endif
             OcbCustomTextures.ReleaseTexture(norm2Darr, norm2Dcpy);
-            Log.Out("Set Opaque normal: {0}", paint.TexNormal);
+            #if DEBUG
+            Log.Out("[OcbCustomTextures] Set normal: {0}", paint.TexNormal);
+            #endif
             OcbCustomTextures.ReleaseTexture(spec2Darr, spec2Dcpy);
-            Log.Out("Set Opaque MOER: {0}", paint.TexSpecular);
+            #if DEBUG
+            Log.Out("[OcbCustomTextures] Set MOER: {0}", paint.TexSpecular);
+            #endif
             paint.ReloadTextureArrays(false);
         }
         finally
@@ -273,6 +365,8 @@ public static class PaintTextures
                 DestroyTextureCopy(norm2Darr, norm2Dcpy);
                 DestroyTextureCopy(spec2Darr, spec2Dcpy);
             }
+            else
+                MissingPaintTexture.Release();
         }
     }
 
@@ -383,7 +477,8 @@ public static class PaintTextures
         Func<Texture2DArray, CommandBuffer, List<Texture>, Texture2DArray> apply,
         string channel)
     {
-        if (PaintConfigs.Count == 0) return texture;
+        if (PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired)
+            return texture;
         if (GameManager.IsDedicatedServer) return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
         using (ResetQualitySettings reset = new ResetQualitySettings())
@@ -416,6 +511,8 @@ public static class PaintTextures
                     UnityEngine.Object.Destroy(temporaryTexture);
                 if (!installed)
                     DestroyTextureCopy(texture, patched);
+                else if (channel == "albedo")
+                    MissingPaintTexture.Release();
             }
         }
     }
@@ -426,26 +523,28 @@ public static class PaintTextures
     static Texture2DArray ApplyAlbedoTextures(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
         => ApplyTextures(texture, cmds, temporaryTextures, x => x.Albedo,
-            "assets/defaultdiffuse.png");
+            "assets/defaultdiffuse.png", true);
 
     static Texture2DArray ApplyNormalTextures(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
         => ApplyTextures(texture, cmds, temporaryTextures, x => x.Normal,
-            "assets/defaultnormal.png");
+            "assets/defaultnormal.png", false);
 
     static Texture2DArray ApplySpecularTexture(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
         => ApplyTextures(texture, cmds, temporaryTextures, x => x.Specular,
-            "assets/defaultspecular.png");
+            "assets/defaultspecular.png", false);
 
     // ####################################################################
     // ####################################################################
 
     static Texture2DArray ApplyTextures(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures,
-        Func<TextureConfig, TextureAssetUrl> lookup, string fallback)
+        Func<TextureConfig, TextureAssetUrl> lookup, string fallback,
+        bool albedo)
     {
-        if (PaintConfigs.Count == 0) return texture;
+        if (PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired)
+            return texture;
         if (GameManager.IsDedicatedServer) return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
         var copy = ResizeTextureArray(cmds, texture,
@@ -456,6 +555,16 @@ public static class PaintTextures
                 for (int i = 0; i < cfg.Length; i += 1)
                     PatchTextures(cmds, copy, temporaryTextures, lookup(cfg),
                         cfg.tiling, i, fallback);
+            if (MissingPaintTexture.IsRequired)
+            {
+                int missingPaintSlice = builtinPaints + PaintsAdded - 1;
+                if (albedo)
+                    PatchTexture(cmds, copy, missingPaintSlice,
+                        MissingPaintTexture.GetTexture());
+                else
+                    PatchTextures(cmds, copy, temporaryTextures, null,
+                        new UVRectTiling { index = missingPaintSlice }, 0, fallback);
+            }
             return copy;
         }
         catch

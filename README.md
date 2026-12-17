@@ -20,6 +20,30 @@ Only clone or download the repo if you know what you do!
 
 ## Custom Block Paints
 
+Paint IDs from 1 to 1023 are supported; ID 0 remains reserved for unpainted
+faces. Existing world paint data keeps its original encoding until changed.
+High IDs are also supported for `ImposterExchange` texture overrides in prefab
+and runtime imposter generation.
+
+Custom paint IDs are persisted per world in `paintmappings.nim` and synchronized
+with joining clients. Keep each non-numeric `id` stable to preserve its paint
+identity. Removed paints keep their ID reserved and render with a generated red
+prohibition symbol instead of being reassigned. Vanilla's `missingBlock` is a
+replacement model, not an atlas tile, so it cannot directly serve as a paint
+fallback.
+
+Prefab files store numeric paint IDs without the world mapping. When sharing a
+prefab between worlds, verify that custom paint IDs match or repaint affected
+faces in the destination world.
+
+Worlds without a mapping file are seeded from the currently loaded paint
+definitions; previous assignments cannot be recovered if definitions were
+already changed before this migration. If a chunk reports missing or invalid
+extended-paint segments, restore its data from a backup; missing paint bits cannot
+be recovered from the remaining segments. An interrupted mapping save can leave a
+`paintmappings.nim.tmp` file; preserve it and the `.bak` file while recovering the
+mapping, then remove the `.tmp` file before retrying.
+
 Block paints are internally handled by a [`Texture2DArray`][1], which
 is only available since recent times (e.g. [OpenGL 3][2]). This means
 we have some limitations here, as every texture in the array must be
@@ -54,9 +78,8 @@ new texture or you can expect to see weird visual glitches!
 ![AssetStudio paint albedo](Screens/asset-studio-paint-albedo.png)
 ![AssetStudio paint normal](Screens/asset-studio-paint-normal.png)
 
-For lower texture resolutions we "resize" the texture accordingly.
-Actually we don't really resize it, but we simply re-use the
-existing texture mipmaps to create lower dimension renditions.
+At lower texture quality settings, the game uses existing mip levels to display
+smaller textures rather than creating resized texture files.
 
 ### XML Config For Custom Paints
 
@@ -67,7 +90,7 @@ present, `Albedo` takes precedence.
 
 ```xml
 <configs><append xpath="/paints">
-  <!-- id: the name for your new custom opaque texture -->
+  <!-- id: stable name for your custom paint; keep it unchanged to retain its world ID -->
   <!-- x/y: offset for the UVs to offset the texture start -->
   <!-- w/h: width and height for how to paint the given textures, must not be zero! -->
   <!-- blockw/blockh: width and height to influence paint preview?, must not be zero! -->
@@ -87,32 +110,17 @@ present, `Albedo` takes precedence.
     <property name="GlobalUV" value="False"/>
     <!-- Group for sorting paints in UI -->
     <property name="Group" value="txGroupCustom"/>
-    <!-- Fine tune sorting withing groups -->
+    <!-- Fine tune sorting within groups -->
     <property name="SortIndex" value="255"/>
-    <!-- not sure why vanilla has this!? -->
-    <!-- seems unused in vanilla configs -->
-    <property name="Material" value="wood" />
-    <!-- no idea what color property does, but it is parsed!? -->
-    <!-- code indicates something with particle system color -->
-    <property name="Color" value="0.48,0.35,0.29"/>
-    <!-- assuming this will mirror/switch the texture? -->
-    <!-- altough I can't seem to find it used anywhere! -->
-    <property name="SwitchUV" value="False"/>
   </opaque>
 </append></configs>
 ```
 
 #### High resolution block paint textures
 
-Although the texture array only supports 512x512 textures, the game
-supports to have multiple textures to span over multiple blocks. This
-basically allows you to have 1k textures, which is how most block paints
-are in vanilla, or even bigger ones. To achieve this you have to split
-your bigger texture into 512x512 bits and setup the xml accordingly.
-
-In the example above 4 textures are used, so we need to set `w` and `h`
-to `2x2` repectively. Could also use `w="4" h=1"` for a different pattern.
-It seems that `blockw` and `blockh` should just be set to the same value.
+Block paints can span multiple blocks for higher-resolution textures. Split the
+texture into 512x512 tiles and set `w` and `h` to match the tile layout. For
+example, four tiles can use `w="2" h="2"` or `w="4" h="1"`.
 
 #### Reference custom textures in new/existing blocks
 
@@ -230,6 +238,12 @@ See https://github.com/OCB7D2D/OcbCustomTexturesPlants for more info
 Custom terrain textures are provided by the [OcbMicroSplat core mod][7].
 
 ## Changelog
+
+### Unreleased
+
+- Persist paint IDs through 1023 while preserving existing worlds.
+- Persist paint IDs through 1023 while preserving existing worlds.
+- Keep extended paint on items and across block, selection, prefab edits.
 
 ### Version 0.9.0
 
