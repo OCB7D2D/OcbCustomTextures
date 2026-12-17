@@ -248,6 +248,7 @@ These seem implemented fully, but unused for now!
 ### Unreleased
 
 - Increase the supported paint ID range to 1023 while retaining old world data
+- Harden texture resource cleanup and normal-map export decoding
 
 ### Version 0.9.0
 

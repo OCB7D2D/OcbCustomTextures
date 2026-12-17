@@ -47,8 +47,16 @@ public class TextureAssetUrl
             // May or may not work, so beware!
             var data = File.ReadAllBytes(Assets[0]);
             var tex = new Texture2D(2, 2);
-            tex.LoadImage(data);
-            return tex;
+            try
+            {
+                tex.LoadImage(data);
+                return tex;
+            }
+            catch
+            {
+                UnityEngine.Object.Destroy(tex);
+                throw;
+            }
         }
     }
 
@@ -59,12 +67,18 @@ public class TextureAssetUrl
     {
         var texture = LoadTexture2D();
         if (texture == null) return;
-        dst.SetPixels(x, y,
-            texture.width,
-            texture.height,
-            texture.GetPixels(0));
-        if (!Path.IsBundle)
-            UnityEngine.Object.Destroy(texture);
+        try
+        {
+            dst.SetPixels(x, y,
+                texture.width,
+                texture.height,
+                texture.GetPixels(0));
+        }
+        finally
+        {
+            if (!Path.IsBundle)
+                UnityEngine.Object.Destroy(texture);
+        }
     }
 
     // ####################################################################

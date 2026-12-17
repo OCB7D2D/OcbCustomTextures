@@ -121,6 +121,14 @@ public static class OpaqueTextures
             }
             else
             {
+                if (cfg.SortIndex < byte.MinValue || cfg.SortIndex > byte.MaxValue)
+                    throw new ArgumentOutOfRangeException(nameof(cfg.SortIndex),
+                        cfg.SortIndex, "SortIndex must be between 0 and 255.");
+                if (cfg.PaintCost < ushort.MinValue ||
+                    cfg.PaintCost > ushort.MaxValue)
+                    throw new ArgumentOutOfRangeException(nameof(cfg.PaintCost),
+                        cfg.PaintCost, "PaintCost must be between 0 and 65535.");
+
                 // Create new texture and assign new index
                 cfg.tiling.index = builtinOpaques + OpaquesAdded;
                 var data = new BlockTextureData
@@ -194,14 +202,26 @@ public static class OpaqueTextures
         if (!(atlas.specularTexture is Texture2DArray spec2Darr))
             throw new Exception("Specular not a texture2Darray!");
         var cmds = new CommandBuffer();
-        var diff2Dcpy = ApplyDiffuseTextures(diff2Darr, cmds);
-        var norm2Dcpy = ApplyNormalTextures(norm2Darr, cmds);
-        var spec2Dcpy = ApplySpecularTexture(spec2Darr, cmds);
-        using (ResetQualitySettings reset = new ResetQualitySettings())
+        var temporaryTextures = new List<Texture>();
+        Texture2DArray diff2Dcpy;
+        Texture2DArray norm2Dcpy;
+        Texture2DArray spec2Dcpy;
+        try
         {
-            Graphics.ExecuteCommandBuffer(cmds);
+            diff2Dcpy = ApplyDiffuseTextures(diff2Darr, cmds, temporaryTextures);
+            norm2Dcpy = ApplyNormalTextures(norm2Darr, cmds, temporaryTextures);
+            spec2Dcpy = ApplySpecularTexture(spec2Darr, cmds, temporaryTextures);
+            using (ResetQualitySettings reset = new ResetQualitySettings())
+            {
+                Graphics.ExecuteCommandBuffer(cmds);
+            }
         }
-        cmds.Release();
+        finally
+        {
+            cmds.Release();
+            foreach (Texture texture in temporaryTextures)
+                UnityEngine.Object.Destroy(texture);
+        }
         // Post patch, since our xml config is loaded too late
         OcbCustomTextures.ReleaseTexture(diff2Darr, diff2Dcpy);
         opaque.TexDiffuse = atlas.diffuseTexture = diff2Dcpy;
@@ -274,39 +294,55 @@ public static class OpaqueTextures
     // ####################################################################
 
     static Texture2DArray PatchTextureAtlas(Texture2DArray texture,
-        Func<Texture2DArray, CommandBuffer, Texture2DArray> apply)
+        Func<Texture2DArray, CommandBuffer, List<Texture>, Texture2DArray> apply)
     {
         if (OpaqueConfigs.Count == 0) return texture;
         if (GameManager.IsDedicatedServer) return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
         using (ResetQualitySettings reset = new ResetQualitySettings())
-        { 
+        {
             var cmds = new CommandBuffer();
-            var patched = apply(texture, cmds);
-            Graphics.ExecuteCommandBuffer(cmds);
-            cmds.Release();
-            OcbCustomTextures.ReleaseTexture(texture, patched);
-            Log.Out("Patched: {0}", patched);
-            return patched;
+            var temporaryTextures = new List<Texture>();
+            try
+            {
+                var patched = apply(texture, cmds, temporaryTextures);
+                Graphics.ExecuteCommandBuffer(cmds);
+                OcbCustomTextures.ReleaseTexture(texture, patched);
+                Log.Out("Patched: {0}", patched);
+                return patched;
+            }
+            finally
+            {
+                cmds.Release();
+                foreach (Texture temporaryTexture in temporaryTextures)
+                    UnityEngine.Object.Destroy(temporaryTexture);
+            }
         }
     }
 
     // ####################################################################
     // ####################################################################
 
-    static Texture2DArray ApplyDiffuseTextures(Texture2DArray texture, CommandBuffer cmds)
-        => ApplyTextures(texture, cmds, x => x.Diffuse, "assets/defaultdiffuse.png");
+    static Texture2DArray ApplyDiffuseTextures(Texture2DArray texture,
+        CommandBuffer cmds, List<Texture> temporaryTextures)
+        => ApplyTextures(texture, cmds, temporaryTextures, x => x.Diffuse,
+            "assets/defaultdiffuse.png");
 
-    static Texture2DArray ApplyNormalTextures(Texture2DArray texture, CommandBuffer cmds)
-        => ApplyTextures(texture, cmds, x => x.Normal, "assets/defaultnormal.png");
+    static Texture2DArray ApplyNormalTextures(Texture2DArray texture,
+        CommandBuffer cmds, List<Texture> temporaryTextures)
+        => ApplyTextures(texture, cmds, temporaryTextures, x => x.Normal,
+            "assets/defaultnormal.png");
 
-    static Texture2DArray ApplySpecularTexture(Texture2DArray texture, CommandBuffer cmds)
-        => ApplyTextures(texture, cmds, x => x.Specular, "assets/defaultspecular.png");
+    static Texture2DArray ApplySpecularTexture(Texture2DArray texture,
+        CommandBuffer cmds, List<Texture> temporaryTextures)
+        => ApplyTextures(texture, cmds, temporaryTextures, x => x.Specular,
+            "assets/defaultspecular.png");
 
     // ####################################################################
     // ####################################################################
 
-    static Texture2DArray ApplyTextures(Texture2DArray texture, CommandBuffer cmds,
+    static Texture2DArray ApplyTextures(Texture2DArray texture,
+        CommandBuffer cmds, List<Texture> temporaryTextures,
         Func<TextureConfig, TextureAssetUrl> lookup, string fallback)
     {
         if (OpaqueConfigs.Count == 0) return texture;
@@ -316,7 +352,8 @@ public static class OpaqueTextures
             texture.depth + OpaquesAdded, true, true);
         foreach (TextureConfig cfg in OpaqueConfigs.Values)
             for (int i = 0; i < cfg.Length; i += 1)
-                PatchTextures(cmds, copy, lookup(cfg), cfg.tiling, i, fallback);
+                PatchTextures(cmds, copy, temporaryTextures, lookup(cfg),
+                    cfg.tiling, i, fallback);
         return copy;
     }
 
@@ -324,11 +361,14 @@ public static class OpaqueTextures
     // ####################################################################
 
     static void PatchTextures(CommandBuffer cmds, Texture2DArray copy,
-        TextureAssetUrl src, UVRectTiling tiling, int i, string fallback)
+        List<Texture> temporaryTextures, TextureAssetUrl src,
+        UVRectTiling tiling, int i, string fallback)
     {
         if (src == null && string.IsNullOrEmpty(fallback)) return;
         var tex = src != null ? LoadTexture(src.Path.BundlePath, src.Assets[i], out int srcidx)
             : LoadTexture(OcbCustomTextures.CommonBundle, fallback, out srcidx);
+        if (tex != null && src != null && !src.Path.IsBundle)
+            temporaryTextures.Add(tex);
         PatchTexture(cmds, copy, tiling.index + i, tex, srcidx);
     }
 

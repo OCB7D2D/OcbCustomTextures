@@ -143,13 +143,21 @@ public static class OcbTextureUtils
                     rgba ? float.Parse(parts[5], System.Globalization.CultureInfo.InvariantCulture) : 1);
                 var tex = new Texture2D(width, height, rgba ?
                     TextureFormat.RGBA32 : TextureFormat.RGB24, true);
-                var pixels = tex.GetPixels();
-                for (int i = 0; i < pixels.Length; i += 1)
-                    pixels[i] = color;
-                tex.SetPixels(pixels);
-                tex.Apply(true, false);
-                tex.Compress(true);
-                return tex;
+                try
+                {
+                    var pixels = tex.GetPixels();
+                    for (int i = 0; i < pixels.Length; i += 1)
+                        pixels[i] = color;
+                    tex.SetPixels(pixels);
+                    tex.Apply(true, false);
+                    tex.Compress(true);
+                    return tex;
+                }
+                catch
+                {
+                    UnityEngine.Object.Destroy(tex);
+                    throw;
+                }
             }
             else
             {

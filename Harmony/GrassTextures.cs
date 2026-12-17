@@ -108,18 +108,35 @@ public static class GrassTextures
 
     public static void ExecuteGrassPatching(MeshDescription grass)
     {
-
-        if (GameManager.IsDedicatedServer) return;
-        if (Tilings.List.Count == 0) return;
+        if (GameManager.IsDedicatedServer || Tilings.List.Count == 0) return;
 
         var dw = Tilings.Width;
         var dh = Tilings.Height;
+        Texture2D albedo = null;
+        Texture2D normal = null;
+        Texture2D aost = null;
+        bool installed = false;
+        try
+        {
+            albedo = new Texture2D(dw, dh, TextureFormat.RGBA32, true, false);
+            normal = new Texture2D(dw, dh, TextureFormat.RGBA32, true, true);
+            aost = new Texture2D(dw, dh, TextureFormat.RGBA32, true, false);
+            PatchGrassTextures(grass, albedo, normal, aost, ref installed);
+        }
+        finally
+        {
+            if (!installed)
+            {
+                if (albedo != null) UnityEngine.Object.Destroy(albedo);
+                if (normal != null) UnityEngine.Object.Destroy(normal);
+                if (aost != null) UnityEngine.Object.Destroy(aost);
+            }
+        }
+    }
 
-        // Create a new copy on the CPU to hold additional textures
-        Texture2D albedo = new Texture2D(dw, dh, TextureFormat.RGBA32, true, false);
-        Texture2D normal = new Texture2D(dw, dh, TextureFormat.RGBA32, true, true);
-        Texture2D aost = new Texture2D(dw, dh, TextureFormat.RGBA32, true, false);
-
+    static void PatchGrassTextures(MeshDescription grass, Texture2D albedo,
+        Texture2D normal, Texture2D aost, ref bool installed)
+    {
         // Mark the name to indicate CPU texture for unload
         if (!grass.TexDiffuse.name.StartsWith("extended_"))
             albedo.name = "extended_" + grass.TexDiffuse.name;
@@ -148,15 +165,36 @@ public static class GrassTextures
         // game is started from the main menu, the resulting textures are always blurry. Tried
         // really hard to avoid to embed to original textures, but that was the easiest fix.
         // Alternative was to hold on to initial textures, but that would waste 50MB of RAM.
-        var AlbedoAtlas = LoadTexture(OcbCustomTextures.GrassBundle, "ta_grass", out int _) as Texture2D;
-        var NormalAtlas = LoadTexture(OcbCustomTextures.GrassBundle, "ta_grass_n", out int _) as Texture2D;
-        var AostAtlas = LoadTexture(OcbCustomTextures.GrassBundle, "ta_grass_s", out int _) as Texture2D;
-        if (AlbedoAtlas == null || NormalAtlas == null || AostAtlas == null)
+        Texture2D AlbedoAtlas = null;
+        Texture2D NormalAtlas = null;
+        Texture2D AostAtlas = null;
+        try
         {
-            Log.Error("Can't patch grass atlas: bundled source texture is missing");
+            AlbedoAtlas = LoadTexture(OcbCustomTextures.GrassBundle,
+                "ta_grass", out int _) as Texture2D;
+            NormalAtlas = LoadTexture(OcbCustomTextures.GrassBundle,
+                "ta_grass_n", out int _) as Texture2D;
+            AostAtlas = LoadTexture(OcbCustomTextures.GrassBundle,
+                "ta_grass_s", out int _) as Texture2D;
+            PatchGrassTexturesFromSources(grass, albedo, normal, aost,
+                AlbedoAtlas, NormalAtlas, AostAtlas, ref installed);
+        }
+        finally
+        {
             OcbCustomTextures.ReleaseTexture(AlbedoAtlas, null, false);
             OcbCustomTextures.ReleaseTexture(NormalAtlas, null, false);
             OcbCustomTextures.ReleaseTexture(AostAtlas, null, false);
+        }
+    }
+
+    static void PatchGrassTexturesFromSources(MeshDescription grass,
+        Texture2D albedo, Texture2D normal, Texture2D aost,
+        Texture2D AlbedoAtlas, Texture2D NormalAtlas, Texture2D AostAtlas,
+        ref bool installed)
+    {
+        if (AlbedoAtlas == null || NormalAtlas == null || AostAtlas == null)
+        {
+            Log.Error("Can't patch grass atlas: bundled source texture is missing");
             return;
         }
 
@@ -212,10 +250,6 @@ public static class GrassTextures
 
         Log.Out("Unload custom atlas loaded for patching");
 
-        OcbCustomTextures.ReleaseTexture(AlbedoAtlas, null, false);
-        OcbCustomTextures.ReleaseTexture(NormalAtlas, null, false);
-        OcbCustomTextures.ReleaseTexture(AostAtlas, null, false);
-
         Log.Out("Unload original as replaced with patched atlas");
 
         OcbCustomTextures.ReleaseTexture(grass.TexDiffuse, albedo, false);
@@ -225,6 +259,7 @@ public static class GrassTextures
         grass.TexDiffuse = grass.textureAtlas.diffuseTexture = albedo;
         grass.TexNormal = grass.textureAtlas.normalTexture = normal;
         grass.TexSpecular = grass.textureAtlas.specularTexture = aost;
+        installed = true;
 
         grass.material.SetTexture("_Albedo", albedo);
         grass.material.SetTexture("_Normal", normal);
