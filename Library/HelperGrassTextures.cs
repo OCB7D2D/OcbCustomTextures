@@ -78,118 +78,138 @@ public class HelperGrassTextures
         {
             Log.Out("Reloading Albedo");
             var new_albedo = LoadTexture($"{path}.albedo.png");
-            // var t2d = grass.TexDiffuse as Texture2D;
-            // DumpTexure2D(t2d, "Mods/OcbCustomTextures/org-grass-diff-atlas.png");
-            // Texture2D diff_atlas = new Texture2D(8192, 8192, t2d.format, false);
-            // var diff_rects = diff_atlas.PackTextures(diffuses.ToArray(), 0, 8192, false);
-            for(int i = 0; i < new_albedo.mipmapCount; i++)
+            try
             {
-                int factor = (int)Mathf.Pow(2, i);
-                Graphics.CopyTexture(new_albedo, 0, i, 0, 0,
-                    new_albedo.width / factor, new_albedo.height / factor,
-                    diff_atlas, 0, i, x / factor, y / factor);
+                // var t2d = grass.TexDiffuse as Texture2D;
+                // DumpTexure2D(t2d, "Mods/OcbCustomTextures/org-grass-diff-atlas.png");
+                // Texture2D diff_atlas = new Texture2D(8192, 8192, t2d.format, false);
+                // var diff_rects = diff_atlas.PackTextures(diffuses.ToArray(), 0, 8192, false);
+                for (int i = 0; i < new_albedo.mipmapCount; i++)
+                {
+                    int factor = (int)Mathf.Pow(2, i);
+                    Graphics.CopyTexture(new_albedo, 0, i, 0, 0,
+                        new_albedo.width / factor, new_albedo.height / factor,
+                        diff_atlas, 0, i, x / factor, y / factor);
+                }
+                grass.TexDiffuse = diff_atlas;
+                grass.textureAtlas.diffuseTexture = diff_atlas;
             }
-            grass.TexDiffuse = diff_atlas;
-            grass.textureAtlas.diffuseTexture = diff_atlas;
+            finally
+            {
+                UnityEngine.Object.Destroy(new_albedo);
+            }
         }
 
         if (do2 || all)
         {
             Log.Out("Reloading Normal");
             var new_normal = LoadTexture($"{path}.normal.png");
-            // var t2n = grass.TexNormal as Texture2D;
-            // DumpTexure2D(t2n, "Mods/OcbCustomTextures/org-grass-norm-atlas.png");
-            // Texture2D norm_atlas = new Texture2D(8192, 8192, t2n.format, false);
-            // var norm_rects = norm_atlas.PackTextures(normals.ToArray(), 0, 8192, false);
-
-            new_normal.filterMode = FilterMode.Trilinear;
-
-            var px = new_normal.GetPixels32();
-            for (var i = 0; i < px.Length; i += 1)
+            try
             {
-                byte r = px[i].r;
-                byte g = px[i].g;
-                // Linear to gamma
-                // r = (byte)(255 * Mathf.Pow(r / 255f, 1f / 2.2f));
-                g = (byte)Linear2Gamma(g);
-                px[i].a = r;
-                px[i].g = g;
-                px[i].b = g;
-                px[i].r = 255;
-            }
-            new_normal.SetPixels32(px);
-            new_normal.Apply();
+                // var t2n = grass.TexNormal as Texture2D;
+                // DumpTexure2D(t2n, "Mods/OcbCustomTextures/org-grass-norm-atlas.png");
+                // Texture2D norm_atlas = new Texture2D(8192, 8192, t2n.format, false);
+                // var norm_rects = norm_atlas.PackTextures(normals.ToArray(), 0, 8192, false);
 
-            // This only works if nothing has changed yet?
-            for (int w = 0; w < new_normal.width; w += 1)
-            {
-                for (int h = 0; h < new_normal.height; h += 1)
+                new_normal.filterMode = FilterMode.Trilinear;
+
+                var px = new_normal.GetPixels32();
+                for (var i = 0; i < px.Length; i += 1)
                 {
-                    var t1 = new_normal.GetPixel(w, h);
-                    var t2 = norm_atlas.GetPixel(x + w, y + h);
-                    if (!IsSimilar(t1, t2))
+                    byte r = px[i].r;
+                    byte g = px[i].g;
+                    // Linear to gamma
+                    // r = (byte)(255 * Mathf.Pow(r / 255f, 1f / 2.2f));
+                    g = (byte)Linear2Gamma(g);
+                    px[i].a = r;
+                    px[i].g = g;
+                    px[i].b = g;
+                    px[i].r = 255;
+                }
+                new_normal.SetPixels32(px);
+                new_normal.Apply();
+
+                // This only works if nothing has changed yet?
+                for (int w = 0; w < new_normal.width; w += 1)
+                {
+                    for (int h = 0; h < new_normal.height; h += 1)
                     {
-                        // Log.Error("Normal mismatch {0} {1}", t1, t2);
-                        // break;
+                        var t1 = new_normal.GetPixel(w, h);
+                        var t2 = norm_atlas.GetPixel(x + w, y + h);
+                        if (!IsSimilar(t1, t2))
+                        {
+                            // Log.Error("Normal mismatch {0} {1}", t1, t2);
+                            // break;
+                        }
                     }
                 }
-            }
 
-            for (int i = 0; i < new_normal.mipmapCount; i++)
-            {
-                int factor = (int)Mathf.Pow(2, i);
-                Graphics.CopyTexture(new_normal, 0, i, 0, 0,
-                    new_normal.width / factor, new_normal.height / factor,
-                    norm_atlas, 0, i, x / factor, y / factor);
+                for (int i = 0; i < new_normal.mipmapCount; i++)
+                {
+                    int factor = (int)Mathf.Pow(2, i);
+                    Graphics.CopyTexture(new_normal, 0, i, 0, 0,
+                        new_normal.width / factor, new_normal.height / factor,
+                        norm_atlas, 0, i, x / factor, y / factor);
+                }
+                grass.TexNormal = norm_atlas;
+                grass.textureAtlas.normalTexture = norm_atlas;
             }
-            grass.TexNormal = norm_atlas;
-            grass.textureAtlas.normalTexture = norm_atlas;
+            finally
+            {
+                UnityEngine.Object.Destroy(new_normal);
+            }
         }
 
         if (do3 || all)
         {
             Log.Out("Reloading Specular");
             var new_spec = LoadTexture($"{path}.aost.png");
-            // var t2s = grass.TexSpecular as Texture2D;
-            // DumpTexure2D(t2s, "Mods/OcbCustomTextures/org-grass-spec-atlas.png");
-            // Texture2D spec_atlas = new Texture2D(8192, 8192, t2s.format, false);
-            // var spec_rects = spec_atlas.PackTextures(speculars.ToArray(), 0, 8192, false);
-
-            new_spec.filterMode = FilterMode.Trilinear;
-
-            var px = new_spec.GetPixels32();
-            for (var i = 0; i < px.Length; i += 1)
+            try
             {
-                //px[i].r = (byte)Gamma2Linear(px[i].r);
-                //px[i].b = (byte)Gamma2Linear(px[i].b);
-            }
-            new_spec.SetPixels32(px);
-            new_spec.Apply();
+                // var t2s = grass.TexSpecular as Texture2D;
+                // DumpTexure2D(t2s, "Mods/OcbCustomTextures/org-grass-spec-atlas.png");
+                // Texture2D spec_atlas = new Texture2D(8192, 8192, t2s.format, false);
+                // var spec_rects = spec_atlas.PackTextures(speculars.ToArray(), 0, 8192, false);
 
+                new_spec.filterMode = FilterMode.Trilinear;
 
-            for (int w = 0; w < new_spec.width; w += 1)
-            {
-                for (int h = 0; h < new_spec.height; h += 1)
+                var px = new_spec.GetPixels32();
+                for (var i = 0; i < px.Length; i += 1)
                 {
-                    var t1 = new_spec.GetPixel(w, h);
-                    var t2 = spec_atlas.GetPixel(x + w, y + h);
-                    if (!IsSimilar(t1, t2))
+                    //px[i].r = (byte)Gamma2Linear(px[i].r);
+                    //px[i].b = (byte)Gamma2Linear(px[i].b);
+                }
+                new_spec.SetPixels32(px);
+                new_spec.Apply();
+
+                for (int w = 0; w < new_spec.width; w += 1)
+                {
+                    for (int h = 0; h < new_spec.height; h += 1)
                     {
-                        // Log.Error("Spec mismatch {0} {1}", t1, t2);
-                        // break;
+                        var t1 = new_spec.GetPixel(w, h);
+                        var t2 = spec_atlas.GetPixel(x + w, y + h);
+                        if (!IsSimilar(t1, t2))
+                        {
+                            // Log.Error("Spec mismatch {0} {1}", t1, t2);
+                            // break;
+                        }
                     }
                 }
-            }
 
-            for (int i = 0; i < new_spec.mipmapCount; i++)
-            {
-                int factor = (int)Mathf.Pow(2, i);
-                Graphics.CopyTexture(new_spec, 0, i, 0, 0,
-                    new_spec.width / factor, new_spec.height / factor,
-                    spec_atlas, 0, i, x / factor, y / factor);
+                for (int i = 0; i < new_spec.mipmapCount; i++)
+                {
+                    int factor = (int)Mathf.Pow(2, i);
+                    Graphics.CopyTexture(new_spec, 0, i, 0, 0,
+                        new_spec.width / factor, new_spec.height / factor,
+                        spec_atlas, 0, i, x / factor, y / factor);
+                }
+                grass.TexSpecular = spec_atlas;
+                grass.textureAtlas.specularTexture = spec_atlas;
             }
-            grass.TexSpecular = spec_atlas;
-            grass.textureAtlas.specularTexture = spec_atlas;
+            finally
+            {
+                UnityEngine.Object.Destroy(new_spec);
+            }
         }
 
 

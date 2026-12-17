@@ -133,8 +133,14 @@ public static class OcbTextureUtils
             var parts = asset.Split(new char[] { ':' });
             if (parts.Length >= 5 && parts.Length <= 6)
             {
-                int width = int.Parse(parts[0]);
-                int height = int.Parse(parts[1]);
+                const int MaxOnDemandPixels = 16 * 1024 * 1024;
+                if (!int.TryParse(parts[0], out int width) || !int.TryParse(parts[1], out int height) ||
+                    width < 1 || height < 1 || width > SystemInfo.maxTextureSize || height > SystemInfo.maxTextureSize ||
+                    (long)width * height > MaxOnDemandPixels)
+                {
+                    Log.Error("Invalid on-demand texture dimensions: {0}", asset);
+                    return null;
+                }
                 bool rgba = parts.Length == 6;
                 Color color = new Color(
                     float.Parse(parts[2], System.Globalization.CultureInfo.InvariantCulture),
@@ -143,13 +149,21 @@ public static class OcbTextureUtils
                     rgba ? float.Parse(parts[5], System.Globalization.CultureInfo.InvariantCulture) : 1);
                 var tex = new Texture2D(width, height, rgba ?
                     TextureFormat.RGBA32 : TextureFormat.RGB24, true);
-                var pixels = tex.GetPixels();
-                for (int i = 0; i < pixels.Length; i += 1)
-                    pixels[i] = color;
-                tex.SetPixels(pixels);
-                tex.Apply(true, false);
-                tex.Compress(true);
-                return tex;
+                try
+                {
+                    var pixels = tex.GetPixels();
+                    for (int i = 0; i < pixels.Length; i += 1)
+                        pixels[i] = color;
+                    tex.SetPixels(pixels);
+                    tex.Apply(true, false);
+                    tex.Compress(true);
+                    return tex;
+                }
+                catch
+                {
+                    UnityEngine.Object.Destroy(tex);
+                    throw;
+                }
             }
             else
             {
@@ -309,18 +323,24 @@ public static class OcbTextureUtils
         var gpu = LoadTexture(path, out int srcidx);
         if (convert)
         {
-            var tex = TextureFromGPU(gpu, srcidx, true);
-            for (var m = 0; m < tex.mipmapCount; m++)
+            Texture2D tex = TextureFromGPU(gpu, srcidx, true);
+            if (tex == null)
+                throw new InvalidOperationException("Unable to read back the MicroSplat normal texture.");
+            try
             {
-                var pixels = tex.GetPixels(m);
-                for (var i = 0; i < pixels.Length; i++)
-                    (pixels[i].g, pixels[i].a) =
-                        (pixels[i].a, pixels[i].g);
-                tex.SetPixels(pixels, m);
+                for (var m = 0; m < tex.mipmapCount; m++)
+                {
+                    var pixels = tex.GetPixels(m);
+                    for (var i = 0; i < pixels.Length; i++)
+                        (pixels[i].g, pixels[i].a) =
+                            (pixels[i].a, pixels[i].g);
+                    tex.SetPixels(pixels, m);
+                }
+                tex.Compress(true);
+                tex.Apply(false, false);
+                PatchTexture(cmds, dst, dstidx, tex, 0);
             }
-            tex.Compress(true);
-            tex.Apply(false, false);
-            PatchTexture(cmds, dst, dstidx, tex, 0);
+            finally { UnityEngine.Object.Destroy(tex); }
         }
         else
         {
