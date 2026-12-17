@@ -167,7 +167,6 @@ public static class OcbTextureDumper
     {
         for (int i = pixels.Length - 1; i >= 0; i--)
         {
-            pixels[i].r = 1 - pixels[i].r;
             pixels[i].g = pixels[i].r;
             pixels[i].b = pixels[i].r;
             pixels[i].a = 1;
@@ -179,8 +178,7 @@ public static class OcbTextureDumper
     {
         for (int i = pixels.Length - 1; i >= 0; i--)
         {
-            pixels[i].g = 1 - pixels[i].g;
-            pixels[i].r = pixels[i].g; 
+            pixels[i].r = pixels[i].g;
             pixels[i].b = pixels[i].g;
             pixels[i].a = 1;
         }
@@ -191,8 +189,7 @@ public static class OcbTextureDumper
     {
         for (int i = pixels.Length - 1; i >= 0; i--)
         {
-            pixels[i].b = 1 - pixels[i].b;
-            pixels[i].r = pixels[i].b; 
+            pixels[i].r = pixels[i].b;
             pixels[i].g = pixels[i].b;
             pixels[i].a = 1;
         }
@@ -203,7 +200,6 @@ public static class OcbTextureDumper
     {
         for (int i = pixels.Length - 1; i >= 0; i--)
         {
-            pixels[i].a = 1 - pixels[i].a;
             pixels[i].r = pixels[i].a;
             pixels[i].g = pixels[i].a;
             pixels[i].b = pixels[i].a;

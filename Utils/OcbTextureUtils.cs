@@ -111,8 +111,10 @@ public static class OcbTextureUtils
             var start = asset.LastIndexOf("[");
             if (start != -1)
             {
-                idx = int.Parse(asset.Substring(
-                    start + 1, asset.Length - start - 2));
+                if (!int.TryParse(asset.Substring(start + 1, asset.Length - start - 2),
+                    System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out idx) || idx < 0)
+                    throw new ArgumentException("Invalid texture array slice index: " + asset);
                 AssetBundleManager.Instance.LoadAssetBundle(bundle);
                 return AssetBundleManager.Instance.Get<Texture>(
                     bundle, asset.Substring(0, start));
@@ -142,11 +144,23 @@ public static class OcbTextureUtils
                     return null;
                 }
                 bool rgba = parts.Length == 6;
-                Color color = new Color(
-                    float.Parse(parts[2], System.Globalization.CultureInfo.InvariantCulture),
-                    float.Parse(parts[3], System.Globalization.CultureInfo.InvariantCulture),
-                    float.Parse(parts[4], System.Globalization.CultureInfo.InvariantCulture),
-                    rgba ? float.Parse(parts[5], System.Globalization.CultureInfo.InvariantCulture) : 1);
+                float alpha = 1f;
+                if (!float.TryParse(parts[2], System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float red) ||
+                    !float.TryParse(parts[3], System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float green) ||
+                    !float.TryParse(parts[4], System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float blue) ||
+                    (rgba && (!float.TryParse(parts[5], System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out alpha))) ||
+                    float.IsNaN(red) || float.IsInfinity(red) || float.IsNaN(green) ||
+                    float.IsInfinity(green) || float.IsNaN(blue) || float.IsInfinity(blue) ||
+                    (rgba && (float.IsNaN(alpha) || float.IsInfinity(alpha))))
+                {
+                    Log.Error("Invalid on-demand texture color: {0}", asset);
+                    return null;
+                }
+                Color color = new Color(red, green, blue, rgba ? alpha : 1);
                 var tex = new Texture2D(width, height, rgba ?
                     TextureFormat.RGBA32 : TextureFormat.RGB24, true);
                 try

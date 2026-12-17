@@ -232,6 +232,7 @@ Custom terrain textures are provided by the [OcbMicroSplat core mod][7].
 
 - Restore compatibility with 7 Days to Die V3.4.
 - Improve custom-texture loading and patching, including grass assets.
+- Validate texture sources and report missing files and atlas-memory estimates.
 
 ### Version 0.8.0
 
