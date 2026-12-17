@@ -1,4 +1,5 @@
-﻿using System.IO;
+﻿using System;
+using System.IO;
 using UnityEngine;
 
 // ####################################################################
@@ -49,7 +50,9 @@ public class TextureAssetUrl
             var tex = new Texture2D(2, 2);
             try
             {
-                tex.LoadImage(data);
+                if (!tex.LoadImage(data))
+                    throw new InvalidDataException(
+                        $"Unable to decode texture image '{Assets[0]}'.");
                 return tex;
             }
             catch
@@ -66,7 +69,9 @@ public class TextureAssetUrl
     public void CopyTo(Texture2D dst, int x, int y)
     {
         var texture = LoadTexture2D();
-        if (texture == null) return;
+        if (texture == null)
+            throw new InvalidOperationException(
+                $"Unable to load source texture '{Assets[0]}'.");
         try
         {
             dst.SetPixels(x, y,

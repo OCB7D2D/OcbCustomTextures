@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Xml.Linq;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
 using static OcbTextureUtils;
 
@@ -112,10 +113,15 @@ public static class OpaqueTextures
             Array.Resize(ref BlockTextureData.list, ExtendedPaintIds.PaintIdCapacity);
         foreach (TextureConfig cfg in OpaqueConfigs.Values)
         {
-            if (ushort.TryParse(cfg.ID, out ushort idx))
+            if (long.TryParse(cfg.ID, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out long idx))
             {
+                if ((ulong)idx >= (ulong)atlas.uvMapping.Length)
+                    throw new ArgumentOutOfRangeException(nameof(cfg.ID), idx,
+                        "Overwrite texture ID is outside the atlas mapping range.");
+
                 // overwrite existing texture with new patch
-                cfg.tiling.index = atlas.uvMapping[idx].index;
+                cfg.tiling.index = atlas.uvMapping[(int)idx].index;
                 // ToDo: allow to overwrite any other data?
                 // Can already be done with xml patching!
             }
@@ -203,9 +209,10 @@ public static class OpaqueTextures
             throw new Exception("Specular not a texture2Darray!");
         var cmds = new CommandBuffer();
         var temporaryTextures = new List<Texture>();
-        Texture2DArray diff2Dcpy;
-        Texture2DArray norm2Dcpy;
-        Texture2DArray spec2Dcpy;
+        Texture2DArray diff2Dcpy = diff2Darr;
+        Texture2DArray norm2Dcpy = norm2Darr;
+        Texture2DArray spec2Dcpy = spec2Darr;
+        bool installed = false;
         try
         {
             diff2Dcpy = ApplyDiffuseTextures(diff2Darr, cmds, temporaryTextures);
@@ -215,24 +222,53 @@ public static class OpaqueTextures
             {
                 Graphics.ExecuteCommandBuffer(cmds);
             }
+
+            long diffuseAddedBytes = 0;
+            long normalAddedBytes = 0;
+            long specularAddedBytes = 0;
+            bool estimated = TryGetAdditionalTextureArrayBytes(
+                diff2Darr, diff2Dcpy, out diffuseAddedBytes) &&
+                TryGetAdditionalTextureArrayBytes(
+                    norm2Darr, norm2Dcpy, out normalAddedBytes) &&
+                TryGetAdditionalTextureArrayBytes(
+                    spec2Darr, spec2Dcpy, out specularAddedBytes);
+
+            opaque.TexDiffuse = atlas.diffuseTexture = diff2Dcpy;
+            opaque.TexNormal = atlas.normalTexture = norm2Dcpy;
+            opaque.TexSpecular = atlas.specularTexture = spec2Dcpy;
+            installed = true;
+            if (estimated)
+            {
+                long totalAddedBytes = diffuseAddedBytes + normalAddedBytes +
+                    specularAddedBytes;
+                Log.Out("Custom opaque textures add an estimated {0:F2} MiB of GPU texture storage (diffuse {1:F2}, normal {2:F2}, specular {3:F2} MiB).",
+                    ToMiB(totalAddedBytes), ToMiB(diffuseAddedBytes),
+                    ToMiB(normalAddedBytes), ToMiB(specularAddedBytes));
+            }
+            else
+                Log.Warning("Could not estimate GPU texture storage for custom opaque textures.");
+
+            // Post patch, since our xml config is loaded too late
+            OcbCustomTextures.ReleaseTexture(diff2Darr, diff2Dcpy);
+            Log.Out("Set Opaque diffuse: {0}", opaque.TexDiffuse);
+            OcbCustomTextures.ReleaseTexture(norm2Darr, norm2Dcpy);
+            Log.Out("Set Opaque normal: {0}", opaque.TexNormal);
+            OcbCustomTextures.ReleaseTexture(spec2Darr, spec2Dcpy);
+            Log.Out("Set Opaque MOER: {0}", opaque.TexSpecular);
+            opaque.ReloadTextureArrays(false);
         }
         finally
         {
             cmds.Release();
             foreach (Texture texture in temporaryTextures)
                 UnityEngine.Object.Destroy(texture);
+            if (!installed)
+            {
+                DestroyTextureCopy(diff2Darr, diff2Dcpy);
+                DestroyTextureCopy(norm2Darr, norm2Dcpy);
+                DestroyTextureCopy(spec2Darr, spec2Dcpy);
+            }
         }
-        // Post patch, since our xml config is loaded too late
-        OcbCustomTextures.ReleaseTexture(diff2Darr, diff2Dcpy);
-        opaque.TexDiffuse = atlas.diffuseTexture = diff2Dcpy;
-        Log.Out("Set Opaque diffuse: {0}", opaque.TexDiffuse);
-        OcbCustomTextures.ReleaseTexture(norm2Darr, norm2Dcpy);
-        opaque.TexNormal = atlas.normalTexture = norm2Dcpy;
-        Log.Out("Set Opaque normal: {0}", opaque.TexNormal);
-        OcbCustomTextures.ReleaseTexture(spec2Darr, spec2Dcpy);
-        opaque.TexSpecular = atlas.specularTexture = spec2Dcpy;
-        Log.Out("Set Opaque MOER: {0}", opaque.TexSpecular);
-        opaque.ReloadTextureArrays(false);
     }
 
     // ####################################################################
@@ -282,19 +318,64 @@ public static class OpaqueTextures
     // ####################################################################
 
     static Texture2DArray PatchDiffuse(Texture2DArray texture)
-        => PatchTextureAtlas(texture, ApplyDiffuseTextures);
+        => PatchTextureAtlas(texture, ApplyDiffuseTextures, "diffuse");
 
     static Texture2DArray PatchNormal(Texture2DArray texture)
-        => PatchTextureAtlas(texture, ApplyNormalTextures);
+        => PatchTextureAtlas(texture, ApplyNormalTextures, "normal");
 
     static Texture2DArray PatchSpecular(Texture2DArray texture)
-        => PatchTextureAtlas(texture, ApplySpecularTexture);
+        => PatchTextureAtlas(texture, ApplySpecularTexture, "specular");
 
     // ####################################################################
     // ####################################################################
+
+    static void DestroyTextureCopy(Texture2DArray original,
+        Texture2DArray copy)
+    {
+        if (copy != null && copy != original)
+            UnityEngine.Object.Destroy(copy);
+    }
+
+    static bool TryGetTextureArrayStorageBytes(Texture2DArray texture,
+        out long bytes)
+    {
+        bytes = 0;
+        GraphicsFormat format = texture.graphicsFormat;
+        int blockWidth = (int)GraphicsFormatUtility.GetBlockWidth(format);
+        int blockHeight = (int)GraphicsFormatUtility.GetBlockHeight(format);
+        long blockSize = GraphicsFormatUtility.GetBlockSize(format);
+        if (blockWidth < 1 || blockHeight < 1 || blockSize < 1)
+            return false;
+
+        int width = texture.width;
+        int height = texture.height;
+        for (int mip = 0; mip < texture.mipmapCount; mip++)
+        {
+            long blocksWide = (width + blockWidth - 1) / blockWidth;
+            long blocksHigh = (height + blockHeight - 1) / blockHeight;
+            bytes += blocksWide * blocksHigh * blockSize * texture.depth;
+            width = Math.Max(1, width / 2);
+            height = Math.Max(1, height / 2);
+        }
+        return true;
+    }
+
+    static bool TryGetAdditionalTextureArrayBytes(Texture2DArray original,
+        Texture2DArray patched, out long bytes)
+    {
+        bytes = 0;
+        if (!TryGetTextureArrayStorageBytes(original, out long originalBytes) ||
+            !TryGetTextureArrayStorageBytes(patched, out long patchedBytes))
+            return false;
+        bytes = Math.Max(0L, patchedBytes - originalBytes);
+        return true;
+    }
+
+    static double ToMiB(long bytes) => bytes / (1024.0 * 1024.0);
 
     static Texture2DArray PatchTextureAtlas(Texture2DArray texture,
-        Func<Texture2DArray, CommandBuffer, List<Texture>, Texture2DArray> apply)
+        Func<Texture2DArray, CommandBuffer, List<Texture>, Texture2DArray> apply,
+        string channel)
     {
         if (OpaqueConfigs.Count == 0) return texture;
         if (GameManager.IsDedicatedServer) return texture;
@@ -303,11 +384,22 @@ public static class OpaqueTextures
         {
             var cmds = new CommandBuffer();
             var temporaryTextures = new List<Texture>();
+            Texture2DArray patched = texture;
+            bool installed = false;
             try
             {
-                var patched = apply(texture, cmds, temporaryTextures);
+                patched = apply(texture, cmds, temporaryTextures);
+                bool estimated = TryGetAdditionalTextureArrayBytes(
+                    texture, patched, out long addedBytes);
                 Graphics.ExecuteCommandBuffer(cmds);
                 OcbCustomTextures.ReleaseTexture(texture, patched);
+                installed = true;
+                if (!estimated)
+                    Log.Warning("Could not estimate GPU texture storage for custom opaque {0} atlas.",
+                        channel);
+                else if (addedBytes > 0)
+                    Log.Out("Custom opaque {0} atlas adds an estimated {1:F2} MiB of GPU texture storage.",
+                        channel, ToMiB(addedBytes));
                 Log.Out("Patched: {0}", patched);
                 return patched;
             }
@@ -316,6 +408,8 @@ public static class OpaqueTextures
                 cmds.Release();
                 foreach (Texture temporaryTexture in temporaryTextures)
                     UnityEngine.Object.Destroy(temporaryTexture);
+                if (!installed)
+                    DestroyTextureCopy(texture, patched);
             }
         }
     }
@@ -350,11 +444,19 @@ public static class OpaqueTextures
         if (!texture.name.StartsWith("ta_opaque")) return texture;
         var copy = ResizeTextureArray(cmds, texture,
             texture.depth + OpaquesAdded, true, true);
-        foreach (TextureConfig cfg in OpaqueConfigs.Values)
-            for (int i = 0; i < cfg.Length; i += 1)
-                PatchTextures(cmds, copy, temporaryTextures, lookup(cfg),
-                    cfg.tiling, i, fallback);
-        return copy;
+        try
+        {
+            foreach (TextureConfig cfg in OpaqueConfigs.Values)
+                for (int i = 0; i < cfg.Length; i += 1)
+                    PatchTextures(cmds, copy, temporaryTextures, lookup(cfg),
+                        cfg.tiling, i, fallback);
+            return copy;
+        }
+        catch
+        {
+            DestroyTextureCopy(texture, copy);
+            throw;
+        }
     }
 
     // ####################################################################

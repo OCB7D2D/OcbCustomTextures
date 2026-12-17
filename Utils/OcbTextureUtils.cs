@@ -185,18 +185,26 @@ public static class OcbTextureUtils
         var copy = new Texture2DArray(array.width, array.height,
             size, array.graphicsFormat, TextureCreationFlags.MipChain,
             array.mipmapCount);
-        // Keep readable state same as original
-        if (!array.isReadable) copy.Apply(false, true);
-        copy.filterMode = array.filterMode;
-        if (!copy.name.Contains("extended_"))
-            copy.name = "extended_" + array.name;
-        // Copy old textures to new copy (any better way?)
-        for (int i = 0; i < Mathf.Min(array.depth, size); i++)
-            cmd.CopyTexture(array, i, copy, i);
-        // Optionally destroy the original object
-        if (destroy) UnityEngine.Object.Destroy(array);
-        // Return the copy
-        return copy;
+        try
+        {
+            // Keep readable state same as original
+            if (!array.isReadable) copy.Apply(false, true);
+            copy.filterMode = array.filterMode;
+            if (!copy.name.Contains("extended_"))
+                copy.name = "extended_" + array.name;
+            // Copy old textures to new copy (any better way?)
+            for (int i = 0; i < Mathf.Min(array.depth, size); i++)
+                cmd.CopyTexture(array, i, copy, i);
+            // Optionally destroy the original object
+            if (destroy) UnityEngine.Object.Destroy(array);
+            // Return the copy
+            return copy;
+        }
+        catch
+        {
+            UnityEngine.Object.Destroy(copy);
+            throw;
+        }
     }
 
     // ####################################################################
