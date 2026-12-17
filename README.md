@@ -218,6 +218,8 @@ sophisticated workflow to enable patching of such atlases.
 - Then we add the newly added sub-textures to that array
 - Once done, we create a new atlas and update all UV configs
 
+Each custom grass entry must provide Diffuse, Normal, and Specular maps.
+
 See https://github.com/OCB7D2D/OcbCustomTexturesPlants for more info
 
 ## Custom Terrain Textures

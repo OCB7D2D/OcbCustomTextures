@@ -27,26 +27,35 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
 
     static public MeshDescription GetMesh(string name)
     {
+        int index;
         switch (name)
         {
-            case "opaque":
-                return MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
-            case "terrain":
-                return MeshDescription.meshes[MeshDescription.MESH_TERRAIN];
-            case "grass":
-                return MeshDescription.meshes[MeshDescription.MESH_GRASS];
-            case "models":
-                return MeshDescription.meshes[MeshDescription.MESH_MODELS];
-            case "transparent":
-                return MeshDescription.meshes[MeshDescription.MESH_TRANSPARENT];
-            case "water":
-                return MeshDescription.meshes[MeshDescription.MESH_WATER];
-            case "decals":
-                return MeshDescription.meshes[MeshDescription.MESH_DECALS];
+            case "opaque": index = MeshDescription.MESH_OPAQUE; break;
+            case "terrain": index = MeshDescription.MESH_TERRAIN; break;
+            case "grass": index = MeshDescription.MESH_GRASS; break;
+            case "models": index = MeshDescription.MESH_MODELS; break;
+            case "transparent": index = MeshDescription.MESH_TRANSPARENT; break;
+            case "water": index = MeshDescription.MESH_WATER; break;
+            case "decals": index = MeshDescription.MESH_DECALS; break;
             default:
                 Log.Warning("Invalid mesh {0}", name);
                 return null;
         }
+
+        if (MeshDescription.meshes == null ||
+            (uint)index >= MeshDescription.meshes.Length)
+        {
+            Log.Warning("Mesh {0} is not available", name);
+            return null;
+        }
+
+        MeshDescription mesh = MeshDescription.meshes[index];
+        if (mesh == null || mesh.textureAtlas == null)
+        {
+            Log.Warning("Mesh atlas {0} is not available", name);
+            return null;
+        }
+        return mesh;
     }
 
     // ####################################################################
@@ -213,6 +222,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
     // ####################################################################
 
     public static Coroutine GrassHelperRunner = null;
+    public static GameManager GrassHelperOwner = null;
 
     public override void Execute(List<string> _params, CommandSenderInfo _senderInfo)
     {
@@ -229,11 +239,15 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
             switch (_params[0])
             {
                 case "dump":
+                    MeshDescription dumpMesh = GetMesh(_params[1]);
+                    if (dumpMesh == null) break;
                     System.IO.Directory.CreateDirectory("export");
-                    DumpMeshAtlas(GetMesh(_params[1]), _params[1]);
+                    DumpMeshAtlas(dumpMesh, _params[1]);
                     break;
                 case "uvs":
-                    var uvs = GetMesh(_params[1]).textureAtlas.uvMapping;
+                    MeshDescription uvMesh = GetMesh(_params[1]);
+                    if (uvMesh == null) break;
+                    var uvs = uvMesh.textureAtlas.uvMapping;
                     for (var i = 0; i < uvs.Length; i++)
                     {
                         if (string.IsNullOrEmpty(uvs[i].textureName)) continue;
@@ -275,22 +289,41 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                 // ct grasshelper Mods/OcbCustomTexturesPlants/UnityPlants/Assets/Plants/cabbage.small 7 5
 
                 case "grasshelper":
+                    GameManager grassOwner = GameManager.Instance;
+                    if (GrassHelperRunner != null && !ReferenceEquals(grassOwner, GrassHelperOwner))
+                    {
+                        if (GrassHelperOwner != null)
+                            GrassHelperOwner.StopCoroutine(GrassHelperRunner);
+                        GrassHelperRunner = null;
+                        GrassHelperOwner = null;
+                    }
+                    if (grassOwner == null)
+                    {
+                        Log.Warning("Cannot run grass helper without a game manager");
+                        break;
+                    }
                     if (GrassHelperRunner == null)
                     {
                         Log.Out("Start Develop Watcher");
-                        GrassHelperRunner = GameManager.Instance.
-                            StartCoroutine(HelperGrassTextures
-                                .StartGrassHelper(_params[1],
-                                    int.Parse(_params[2]),
-                                    int.Parse(_params[3])));
+                        if (!int.TryParse(_params[2], System.Globalization.NumberStyles.Integer,
+                            System.Globalization.CultureInfo.InvariantCulture, out int first) ||
+                            !int.TryParse(_params[3], System.Globalization.NumberStyles.Integer,
+                                System.Globalization.CultureInfo.InvariantCulture, out int second))
+                        {
+                            Log.Error("Grass helper coordinates must be integers.");
+                            break;
+                        }
+                        GrassHelperOwner = grassOwner;
+                        GrassHelperRunner = grassOwner.StartCoroutine(HelperGrassTextures
+                            .StartGrassHelper(_params[1], first, second));
                     }
                     else
                     {
                         Log.Out("Stop Develop Watcher");
                         Log.Out("Execute again to start");
-                        GameManager.Instance.
-                            StopCoroutine(GrassHelperRunner);
+                        GrassHelperOwner.StopCoroutine(GrassHelperRunner);
                         GrassHelperRunner = null;
+                        GrassHelperOwner = null;
                     }
                     break;
                 default:

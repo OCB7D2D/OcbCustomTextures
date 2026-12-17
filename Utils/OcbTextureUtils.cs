@@ -69,23 +69,33 @@ public static class OcbTextureUtils
     {
         if (src == null) return null;
         // Create render texture target
-        var fmt = GraphicsFormat.R8G8B8A8_SRGB;
+        var fmt = linear ? GraphicsFormat.R8G8B8A8_UNorm :
+            GraphicsFormat.R8G8B8A8_SRGB;
         using (ResetQualitySettings reset = new ResetQualitySettings())
         {
             RenderTexture rt = RenderTexture.GetTemporary(
                 src.width, src.height, 32, fmt);
             RenderTexture active = RenderTexture.active;
-            Graphics.Blit(src, rt, idx, 0);
-            // Create CPU texture to hold the pixels
-            Texture2D tex = new Texture2D(src.width, src.height,
-                fmt, src.mipmapCount, TextureCreationFlags.MipChain);
-            // Read pixels from current render texture as set by Blit
-            tex.ReadPixels(new Rect(0, 0, src.width, src.height), 0, 0, false);
-            // Apply new pixels to CPU texture
-            tex.Apply(true, false);
-            RenderTexture.active = active;
-            RenderTexture.ReleaseTemporary(rt);
-            return tex;
+            Texture2D tex = null;
+            bool completed = false;
+            try
+            {
+                Graphics.Blit(src, rt, idx, 0);
+                tex = new Texture2D(src.width, src.height,
+                    fmt, src.mipmapCount, TextureCreationFlags.MipChain);
+                tex.ReadPixels(new Rect(0, 0, src.width, src.height), 0, 0,
+                    false);
+                tex.Apply(true, false);
+                completed = true;
+                return tex;
+            }
+            finally
+            {
+                RenderTexture.active = active;
+                RenderTexture.ReleaseTemporary(rt);
+                if (!completed && tex != null)
+                    UnityEngine.Object.Destroy(tex);
+            }
         }
     }
 
@@ -127,10 +137,10 @@ public static class OcbTextureUtils
                 int height = int.Parse(parts[1]);
                 bool rgba = parts.Length == 6;
                 Color color = new Color(
-                    float.Parse(parts[2]),
-                    float.Parse(parts[3]),
-                    float.Parse(parts[4]),
-                    rgba ? float.Parse(parts[5]) : 1);
+                    float.Parse(parts[2], System.Globalization.CultureInfo.InvariantCulture),
+                    float.Parse(parts[3], System.Globalization.CultureInfo.InvariantCulture),
+                    float.Parse(parts[4], System.Globalization.CultureInfo.InvariantCulture),
+                    rgba ? float.Parse(parts[5], System.Globalization.CultureInfo.InvariantCulture) : 1);
                 var tex = new Texture2D(width, height, rgba ?
                     TextureFormat.RGBA32 : TextureFormat.RGB24, true);
                 var pixels = tex.GetPixels();

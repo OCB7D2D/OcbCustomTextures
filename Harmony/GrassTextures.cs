@@ -39,6 +39,9 @@ public static class GrassTextures
             if (texture.Length != 1)
                 throw new InvalidOperationException(
                     $"Grass texture '{texture.ID}' must specify exactly one texture per channel.");
+            if (texture.Normal == null || texture.Specular == null)
+                throw new InvalidOperationException(
+                    $"Grass texture '{texture.ID}' requires Normal and Specular maps.");
             CustomGrass.Add(texture);
         }
         // Init config right away
