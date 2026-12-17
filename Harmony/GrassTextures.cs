@@ -36,6 +36,9 @@ public static class GrassTextures
             if (el.Name != "grass") continue;
             var props = OcbCustomTextures.GetDynamicProperties(el);
             var texture = new TextureConfig(el, props);
+            if (texture.Normal == null || texture.Specular == null)
+                throw new InvalidOperationException(
+                    $"Grass texture '{texture.ID}' requires Normal and Specular maps.");
             CustomGrass.Add(texture);
         }
         // Init config right away

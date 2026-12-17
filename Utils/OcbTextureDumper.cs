@@ -41,15 +41,23 @@ public static class OcbTextureDumper
     {
         if (src == null) return;
         Texture2D tex = TextureFromGPU(src, idx, linear);
-        if (converter != null)
+        if (tex == null) return;
+        try
         {
-            var pixels = tex.GetPixels(0);
-            pixels = converter(pixels);
-            tex.SetPixels(pixels);
-            tex.Apply(true, false);
+            if (converter != null)
+            {
+                var pixels = tex.GetPixels(0);
+                pixels = converter(pixels);
+                tex.SetPixels(pixels);
+                tex.Apply(true, false);
+            }
+            byte[] bytes = tex.EncodeToPNG();
+            File.WriteAllBytes(path, bytes);
         }
-        byte[] bytes = tex.EncodeToPNG();
-        File.WriteAllBytes(path, bytes);
+        finally
+        {
+            UnityEngine.Object.Destroy(tex);
+        }
     }
 
     // Dump `Texture2D` to disk at given `path`

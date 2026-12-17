@@ -180,7 +180,7 @@ public static class OpaqueTextures
 
     private static void PatchCustomOpaques()
     {
-        if (OpaquesAdded == 0) return;
+        if (OpaqueConfigs.Count == 0) return;
         if (GameManager.IsDedicatedServer) return;
         var opaque = MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
         // ToDo: Resize UvMapping in once go here!?
@@ -276,7 +276,7 @@ public static class OpaqueTextures
     static Texture2DArray PatchTextureAtlas(Texture2DArray texture,
         Func<Texture2DArray, CommandBuffer, Texture2DArray> apply)
     {
-        if (OpaquesAdded == 0) return texture;
+        if (OpaqueConfigs.Count == 0) return texture;
         if (GameManager.IsDedicatedServer) return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
         using (ResetQualitySettings reset = new ResetQualitySettings())
@@ -309,7 +309,7 @@ public static class OpaqueTextures
     static Texture2DArray ApplyTextures(Texture2DArray texture, CommandBuffer cmds,
         Func<TextureConfig, TextureAssetUrl> lookup, string fallback)
     {
-        if (OpaquesAdded == 0) return texture;
+        if (OpaqueConfigs.Count == 0) return texture;
         if (GameManager.IsDedicatedServer) return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
         var copy = ResizeTextureArray(cmds, texture,
