@@ -25,6 +25,16 @@ faces. Existing world paint data keeps its original encoding until changed.
 High IDs are also supported for `ImposterExchange` texture overrides in prefab
 and runtime imposter generation.
 
+Custom paint IDs are persisted per world in `paintmappings.nim` and synchronized
+with joining clients. Keep each non-numeric `id` stable to preserve its paint
+identity. Removed paints keep their ID reserved and render with a generated red
+prohibition symbol instead of being reassigned. Vanilla's `missingBlock` is a
+replacement model, not an atlas tile, so it cannot directly serve as a paint
+fallback.
+Worlds without a mapping file are seeded from the currently loaded paint
+definitions; previous assignments cannot be recovered if definitions were
+already changed before this migration.
+
 Block paints are internally handled by a [`Texture2DArray`][1], which
 is only available since recent times (e.g. [OpenGL 3][2]). This means
 we have some limitations here, as every texture in the array must be
@@ -69,7 +79,7 @@ existing texture mipmaps to create lower dimension renditions.
 
 ```xml
 <configs><append xpath="/paints">
-  <!-- id: the name for your new custom opaque texture -->
+  <!-- id: stable name for your custom paint; keep it unchanged to retain its world ID -->
   <!-- x/y: offset for the UVs to offset the texture start -->
   <!-- w/h: width and height for how to paint the given textures, must not be zero! -->
   <!-- blockw/blockh: width and height to influence paint preview?, must not be zero! -->
@@ -247,6 +257,7 @@ These seem implemented fully, but unused for now!
 
 ### Unreleased
 
+- Persist per-world paint IDs and show a generated symbol for removed paints
 - Increase the supported paint ID range to 1023 while retaining old world data
 - Harden texture cleanup, input validation, and texture channel exports
 - Log estimated GPU storage added by custom opaque textures

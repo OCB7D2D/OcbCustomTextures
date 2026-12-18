@@ -24,6 +24,24 @@ internal static class ExtendedPaintIds
     static bool IsExtended(long textureFull)
         => (unchecked((ulong)textureFull) & FormatMask) == FormatTag;
 
+    internal static int GetExtendedPaintBits(long textureFull)
+        => IsExtended(textureFull)
+            ? (int)(unchecked((ulong)textureFull) >> 48 & 0x0FFFUL)
+            : 0;
+
+    internal static long GetLegacyTexture(long textureFull)
+        => unchecked((long)(unchecked((ulong)textureFull) &
+            0x0000FFFFFFFFFFFFUL));
+
+    internal static long RestoreExtendedPaintBits(long textureFull,
+        int highPaintBits)
+    {
+        ulong value = unchecked((ulong)textureFull) & 0x0000FFFFFFFFFFFFUL;
+        if (highPaintBits != 0)
+            value |= (ulong)(highPaintBits & 0x0FFF) << 48 | FormatTag;
+        return unchecked((long)value);
+    }
+
     internal static int GetPaintId(long textureFull, int faceIndex)
     {
         if ((uint)faceIndex >= FaceCount)

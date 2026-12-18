@@ -45,6 +45,7 @@ public static class OpaqueTextures
             var texture = new TextureConfig(el, props);
             OpaqueConfigs[texture.ID] = texture;
         }
+        PaintIdMappings.PrepareForLoad();
     }
 
     // ####################################################################
@@ -65,8 +66,82 @@ public static class OpaqueTextures
     static int GetFreePaintID()
     {
         for (var i = 1; i < BlockTextureData.list.Length; i++)
-            if (BlockTextureData.list[i] == null) return i;
+            if (BlockTextureData.list[i] == null && !PaintIdMappings.IsReserved(i))
+                return i;
         throw new Exception("No more free Paint IDs");
+    }
+
+    static TextureAtlasBlocks missingPaintAtlas;
+    static ushort missingPaintTextureID;
+
+    static ushort GetMissingPaintTextureID(TextureAtlasBlocks atlas)
+    {
+        int textureID;
+        if (missingPaintAtlas == atlas &&
+            missingPaintTextureID < atlas.uvMapping.Length)
+            textureID = missingPaintTextureID;
+        else
+        {
+            if (atlas.uvMapping.Length > ushort.MaxValue)
+                throw new Exception("No free UV mapping ID for missing paints");
+            textureID = atlas.uvMapping.Length;
+            Array.Resize(ref atlas.uvMapping, textureID + 1);
+            missingPaintAtlas = atlas;
+            missingPaintTextureID = (ushort)textureID;
+        }
+
+        atlas.uvMapping[textureID] = new UVRectTiling
+        {
+            uv = new Rect(0f, 0f, 1f, 1f),
+            blockW = 1,
+            blockH = 1,
+            color = Color.white,
+            index = builtinOpaques + OpaquesAdded,
+            textureName = "missing_paint"
+        };
+        return (ushort)textureID;
+    }
+
+    static void AddMissingPaints(TextureAtlasBlocks atlas,
+        HashSet<int> activePaintIds)
+    {
+        var missingPaintIds = new List<int>();
+        for (int paintId = 1; paintId < ExtendedPaintIds.PaintIdCapacity; paintId++)
+        {
+            string name = PaintIdMappings.GetNameForId(paintId);
+            if (PaintIdMappings.IsCustomPaintName(name) &&
+                !activePaintIds.Contains(paintId))
+            {
+                if (BlockTextureData.list[paintId] != null)
+                    throw new InvalidOperationException(string.Format(
+                        "Removed custom paint ID {0} collides with an existing paint.", paintId));
+                missingPaintIds.Add(paintId);
+            }
+        }
+        if (missingPaintIds.Count == 0)
+        {
+            MissingPaintTexture.ClearRequirement();
+            return;
+        }
+
+        MissingPaintTexture.Require();
+        ushort textureID = GetMissingPaintTextureID(atlas);
+        OpaquesAdded++;
+        foreach (int paintId in missingPaintIds)
+        {
+            new BlockTextureData
+            {
+                Name = "OcbCustomTextures_MissingPaint",
+                LocalizedName = "Missing custom paint",
+                Group = "OcbCustomTextures",
+                Hidden = true,
+                PaintCost = 1,
+                TextureID = textureID,
+                ID = paintId
+            }.Init();
+        }
+        Log.Warning("Reserved {0} removed custom paint IDs with a missing-paint fallback.",
+            missingPaintIds.Count);
     }
 
     private static ushort PatchAtlasBlocks(MeshDescription mesh, TextureConfig tex)
@@ -101,7 +176,8 @@ public static class OpaqueTextures
         var atlas = opaque.textureAtlas as TextureAtlasBlocks;
         if (atlas == null) throw new Exception("INVALID ATLAS TYPE");
         var opaqueAtlas = atlas;
-        if (builtinOpaques == -1)
+        bool isDedicatedServer = GameManager.IsDedicatedServer;
+        if (builtinOpaques == -1 && !isDedicatedServer)
         {
             if (opaqueAtlas.diffuseTexture is Texture2DArray diffuse)
                 builtinOpaques = diffuse.depth;
@@ -111,6 +187,7 @@ public static class OpaqueTextures
         // ToDo: Resize UvMapping in once go here!?
         if (BlockTextureData.list.Length < ExtendedPaintIds.PaintIdCapacity)
             Array.Resize(ref BlockTextureData.list, ExtendedPaintIds.PaintIdCapacity);
+        var activePaintIds = new HashSet<int>();
         foreach (TextureConfig cfg in OpaqueConfigs.Values)
         {
             if (long.TryParse(cfg.ID, System.Globalization.NumberStyles.Integer,
@@ -135,8 +212,8 @@ public static class OpaqueTextures
                     throw new ArgumentOutOfRangeException(nameof(cfg.PaintCost),
                         cfg.PaintCost, "PaintCost must be between 0 and 65535.");
 
-                // Create new texture and assign new index
-                cfg.tiling.index = builtinOpaques + OpaquesAdded;
+                // Dedicated servers need paint IDs, but do not render atlas slices.
+                cfg.tiling.index = isDedicatedServer ? 0 : builtinOpaques + OpaquesAdded;
                 var data = new BlockTextureData
                 {
                     Name = cfg.Name,
@@ -146,14 +223,21 @@ public static class OpaqueTextures
                     PaintCost = (ushort)cfg.PaintCost,
                     TextureID = PatchAtlasBlocks(opaque, cfg),
                     LocalizedName = Localization.Get(cfg.Name),
-                    ID = GetFreePaintID()
+                    ID = PaintIdMappings.GetOrAllocatePaintId(cfg.ID, GetFreePaintID)
                 };
+                if (BlockTextureData.list[data.ID] != null)
+                    throw new InvalidOperationException(string.Format(
+                        "Custom paint '{0}' maps to occupied paint ID {1}.", cfg.ID, data.ID));
                 OpaquesAdded += cfg.Length;
                 // Assign to static BlockTextureData.list
                 // BlockTextureData.list[data.ID] = data;
                 data.Init(); // does exactly the same
+                activePaintIds.Add(data.ID);
             }
         }
+        if (!isDedicatedServer)
+            AddMissingPaints(opaqueAtlas, activePaintIds);
+        PaintIdMappings.Save();
         // Patch textures right away
         // Re-Do when options change
         PatchCustomOpaques();
@@ -194,7 +278,7 @@ public static class OpaqueTextures
 
     private static void PatchCustomOpaques()
     {
-        if (OpaqueConfigs.Count == 0) return;
+        if (OpaqueConfigs.Count == 0 && !MissingPaintTexture.IsRequired) return;
         if (GameManager.IsDedicatedServer) return;
         var opaque = MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
         // ToDo: Resize UvMapping in once go here!?
@@ -268,6 +352,8 @@ public static class OpaqueTextures
                 DestroyTextureCopy(norm2Darr, norm2Dcpy);
                 DestroyTextureCopy(spec2Darr, spec2Dcpy);
             }
+            else
+                MissingPaintTexture.Release();
         }
     }
 
@@ -377,7 +463,8 @@ public static class OpaqueTextures
         Func<Texture2DArray, CommandBuffer, List<Texture>, Texture2DArray> apply,
         string channel)
     {
-        if (OpaqueConfigs.Count == 0) return texture;
+        if (OpaqueConfigs.Count == 0 && !MissingPaintTexture.IsRequired)
+            return texture;
         if (GameManager.IsDedicatedServer) return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
         using (ResetQualitySettings reset = new ResetQualitySettings())
@@ -410,6 +497,8 @@ public static class OpaqueTextures
                     UnityEngine.Object.Destroy(temporaryTexture);
                 if (!installed)
                     DestroyTextureCopy(texture, patched);
+                else if (channel == "diffuse")
+                    MissingPaintTexture.Release();
             }
         }
     }
@@ -420,26 +509,28 @@ public static class OpaqueTextures
     static Texture2DArray ApplyDiffuseTextures(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
         => ApplyTextures(texture, cmds, temporaryTextures, x => x.Diffuse,
-            "assets/defaultdiffuse.png");
+            "assets/defaultdiffuse.png", true);
 
     static Texture2DArray ApplyNormalTextures(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
         => ApplyTextures(texture, cmds, temporaryTextures, x => x.Normal,
-            "assets/defaultnormal.png");
+            "assets/defaultnormal.png", false);
 
     static Texture2DArray ApplySpecularTexture(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
         => ApplyTextures(texture, cmds, temporaryTextures, x => x.Specular,
-            "assets/defaultspecular.png");
+            "assets/defaultspecular.png", false);
 
     // ####################################################################
     // ####################################################################
 
     static Texture2DArray ApplyTextures(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures,
-        Func<TextureConfig, TextureAssetUrl> lookup, string fallback)
+        Func<TextureConfig, TextureAssetUrl> lookup, string fallback,
+        bool diffuse)
     {
-        if (OpaqueConfigs.Count == 0) return texture;
+        if (OpaqueConfigs.Count == 0 && !MissingPaintTexture.IsRequired)
+            return texture;
         if (GameManager.IsDedicatedServer) return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
         var copy = ResizeTextureArray(cmds, texture,
@@ -450,6 +541,16 @@ public static class OpaqueTextures
                 for (int i = 0; i < cfg.Length; i += 1)
                     PatchTextures(cmds, copy, temporaryTextures, lookup(cfg),
                         cfg.tiling, i, fallback);
+            if (MissingPaintTexture.IsRequired)
+            {
+                int missingPaintSlice = builtinOpaques + OpaquesAdded - 1;
+                if (diffuse)
+                    PatchTexture(cmds, copy, missingPaintSlice,
+                        MissingPaintTexture.GetTexture());
+                else
+                    PatchTextures(cmds, copy, temporaryTextures, null,
+                        new UVRectTiling { index = missingPaintSlice }, 0, fallback);
+            }
             return copy;
         }
         catch
