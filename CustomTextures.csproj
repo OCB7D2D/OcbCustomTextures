@@ -31,8 +31,7 @@
     <EnableSourceLink>false</EnableSourceLink>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="0Harmony;Assembly-CSharp;mscorlib;LogLibrary;System;System.Core;
-                        System.Xml;System.Xml.Linq;UnityEngine.CoreModule">
+    <Reference Include="0Harmony;Assembly-CSharp;mscorlib;LogLibrary;System;System.Core;System.Xml;System.Xml.Linq;UnityEngine.CoreModule">
       <HintPath>$(PATH_7D2D_MANAGED)\%(Identity).dll</HintPath>
       <Private>False</Private>
     </Reference>
@@ -48,12 +47,15 @@
     <Compile Include="TilingTools\**\*.cs" />
   </ItemGroup>
   <ItemGroup>
+    <Content Include="Config\worldglobal.xml" />
     <Content Include="ModInfo.xml" />
     <UpToDateCheckInput Include="ModInfo.xml" />
     <CustomAdditionalCompileInputs Include="ModInfo.xml" />
   </ItemGroup>
   <ItemGroup>
     <None Include="README.md" />
+    <None Include="Unity\CustomTextures\Assets\Shader\OpaqueTextureArray.shader" />
+    <None Include="Unity\CustomTextures\Assets\Shader\OpaqueTextureArray.shader.meta" />
   </ItemGroup>
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
 

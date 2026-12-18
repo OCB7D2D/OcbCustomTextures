@@ -1,0 +1,360 @@
+using System.Collections.Generic;
+using System.Xml.Linq;
+using HarmonyLib;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+/// <summary>
+/// Selects and binds the custom block-paint shader, validating support for banks
+/// and BC5 normals while restoring original material state during world cleanup.
+/// </summary>
+internal static class PaintShader
+{
+    private const string DefaultShaderPath =
+        "#@modfolder(OcbCustomTextures):Resources/CustomTexturesShader.unity3d?assets/Shader/OpaqueTextureArray";
+    private const string DefaultMetalShaderPath =
+        "#@modfolder(OcbCustomTextures):Resources/CustomTexturesShader.metal.unity3d?assets/Shader/OpaqueTextureArray";
+
+    /// <summary>Remembers original shader properties so custom bindings can be reversed without leaving world materials altered.</summary>
+    private sealed class MaterialState
+    {
+        public Material Material;
+        public Shader OriginalShader;
+        public Shader CustomShader;
+    }
+
+    private static readonly List<MaterialState> MaterialStates
+        = new List<MaterialState>();
+
+    private static DataLoader.DataPathIdentifier ShaderPath
+        = DataLoader.ParseDataPathIdentifier(DefaultShaderPath);
+    private static DataLoader.DataPathIdentifier MetalShaderPath
+        = DataLoader.ParseDataPathIdentifier(DefaultMetalShaderPath);
+    private static Shader LoadedShader;
+    private static string LoadedBundlePath;
+    private static string LoadedAssetName;
+    private static bool Enabled = true;
+
+    internal static bool IsActiveShader(string name)
+        => Enabled && LoadedShader != null && LoadedShader.name == name;
+
+    /// <summary>Parses shader selection, enablement, and material overrides.</summary>
+    /// <param name="root">The configuration root containing shader settings.</param>
+    public static void ParseConfiguration(XElement root)
+    {
+        Enabled = true;
+        ShaderPath = DataLoader.ParseDataPathIdentifier(DefaultShaderPath);
+        MetalShaderPath = DataLoader.ParseDataPathIdentifier(DefaultMetalShaderPath);
+
+        if (root == null) return;
+        foreach (XElement element in root.Elements("opaque-texture-shader"))
+        {
+            DynamicProperties props = OcbCustomTextures.GetDynamicProperties(element);
+            if (props.Values.TryGetValue("Enabled", out string enabled))
+            {
+                if (bool.TryParse(enabled, out bool parsed)) Enabled = parsed;
+                else Log.Error("[OcbCustomTextures] Invalid block paint shader Enabled value: {0}", enabled);
+            }
+            ShaderPath = GetPath(props, "Shader", ShaderPath);
+            MetalShaderPath = GetPath(props, "MetalShader", MetalShaderPath);
+        }
+    }
+
+    private static DataLoader.DataPathIdentifier GetPath(
+        DynamicProperties props, string name, DataLoader.DataPathIdentifier fallback)
+    {
+        if (!props.Values.TryGetValue(name, out string value)) return fallback;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            Log.Error("[OcbCustomTextures] Empty {0} shader path in XML", name);
+            return fallback;
+        }
+        return DataLoader.ParseDataPathIdentifier(value);
+    }
+
+    private static MeshDescription GetPaintMesh()
+    {
+        if (MeshDescription.meshes == null ||
+            MeshDescription.meshes.Length <= MeshDescription.MESH_OPAQUE)
+            return null;
+        return MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
+    }
+
+    private static Shader LoadConfiguredShader()
+    {
+        bool isMetal = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Metal;
+        DataLoader.DataPathIdentifier path = isMetal ? MetalShaderPath : ShaderPath;
+        if (string.IsNullOrEmpty(path.BundlePath) || string.IsNullOrEmpty(path.AssetName))
+        {
+            Log.Error("[OcbCustomTextures] Missing {0} block paint shader bundle or asset path",
+                isMetal ? "Metal" : "non-Metal");
+            return null;
+        }
+        if (LoadedShader != null && LoadedBundlePath == path.BundlePath &&
+            LoadedAssetName == path.AssetName)
+            return LoadedShader;
+        if (AssetBundleManager.Instance == null)
+        {
+            Log.Error("[OcbCustomTextures] AssetBundleManager is unavailable; cannot load block paint shader");
+            return null;
+        }
+
+        AssetBundleManager.Instance.LoadAssetBundle(path.BundlePath);
+        Shader shader = AssetBundleManager.Instance.Get<Shader>(
+            path.BundlePath, path.AssetName);
+        if (shader == null)
+        {
+            Log.Error("[OcbCustomTextures] Could not load block paint shader {0}?{1}",
+                path.BundlePath, path.AssetName);
+            return null;
+        }
+        if (!shader.isSupported)
+        {
+            Log.Error("[OcbCustomTextures] Block paint shader is unsupported on {0}: {1}",
+                SystemInfo.graphicsDeviceType, shader.name);
+            return null;
+        }
+
+        LoadedShader = shader;
+        LoadedBundlePath = path.BundlePath;
+        LoadedAssetName = path.AssetName;
+        Log.Out("[OcbCustomTextures] Loaded block paint shader {0} ({1})",
+            path.AssetName, isMetal ? "Metal" : "non-Metal");
+        return shader;
+    }
+
+    private static MaterialState GetMaterialState(Material material)
+    {
+        foreach (MaterialState state in MaterialStates)
+            if (ReferenceEquals(state.Material, material)) return state;
+
+        var created = new MaterialState
+        {
+            Material = material,
+            OriginalShader = material.shader
+        };
+        MaterialStates.Add(created);
+        return created;
+    }
+
+    private static void SetMaterialShader(
+        MeshDescription mesh, Material material, Shader shader)
+    {
+        if (material == null) return;
+        MaterialState state = GetMaterialState(material);
+        if (shader == null)
+        {
+            if (state.CustomShader != null && material.shader == state.CustomShader &&
+                state.OriginalShader != null)
+                material.shader = state.OriginalShader;
+            return;
+        }
+
+        if (material.shader != shader)
+        {
+            if (state.CustomShader == null || material.shader != state.CustomShader)
+                state.OriginalShader = material.shader;
+            material.shader = shader;
+        }
+        state.CustomShader = shader;
+        BindPaintTextureArrays(mesh, material);
+    }
+
+    private static void BindPaintTextureArrays(
+        MeshDescription mesh, Material material)
+    {
+        if (mesh.textureAtlas == null) return;
+        material.SetTexture("_MainTex", mesh.textureAtlas.diffuseTexture);
+        material.SetTexture("_BumpMap", mesh.textureAtlas.normalTexture);
+        material.SetTexture("_MetallicGlossMap", mesh.textureAtlas.specularTexture);
+        if (material.HasProperty("_MaskTex"))
+            material.SetTexture("_MaskTex", mesh.textureAtlas.maskTexture);
+        if (material.HasProperty("_MaskBumpMapTex"))
+            material.SetTexture("_MaskBumpMapTex", mesh.textureAtlas.maskNormalTexture);
+    }
+
+    private static bool TryApply(MeshDescription mesh, out bool ready)
+    {
+        ready = false;
+        if (GameManager.IsDedicatedServer) return true;
+        if (mesh == null) mesh = GetPaintMesh();
+        if (mesh == null || !ReferenceEquals(mesh, GetPaintMesh())) return true;
+        if (mesh.material == null && mesh.materialDistant == null) return true;
+        if (Enabled && mesh.textureAtlas == null) return true;
+
+        ready = true;
+        Shader shader = Enabled ? LoadConfiguredShader() : null;
+        if (Enabled && shader == null) return false;
+        SetMaterialShader(mesh, mesh.material, shader);
+        SetMaterialShader(mesh, mesh.materialDistant, shader);
+        return true;
+    }
+
+    public static void ApplyIfReady()
+    {
+        TryApply(GetPaintMesh(), out _);
+    }
+
+    public static void ApplyToMesh(MeshDescription mesh)
+    {
+        if (!ReferenceEquals(mesh, GetPaintMesh())) return;
+        TryApply(mesh, out _);
+    }
+
+    private static void SetEnabled(bool enabled)
+    {
+        bool previous = Enabled;
+        Enabled = enabled;
+        if (!TryApply(GetPaintMesh(), out bool ready))
+        {
+            Enabled = previous;
+            return;
+        }
+
+        Log.Out("[OcbCustomTextures] Block paint shader {0}{1}",
+            enabled ? "enabled" : "disabled",
+            ready ? string.Empty : "; selection will apply when the block paint material loads");
+    }
+
+    private static void ReloadConfiguredShader()
+    {
+        string bundlePath = LoadedBundlePath;
+        RestoreAndClearMaterialStates();
+        LoadedShader = null;
+        LoadedBundlePath = null;
+        LoadedAssetName = null;
+        if (!string.IsNullOrEmpty(bundlePath))
+            AssetBundleManager.Instance.Unload(bundlePath);
+
+        if (!Enabled)
+        {
+            Log.Out("[OcbCustomTextures] Block paint shader bundle unloaded; shader remains disabled");
+            return;
+        }
+        if (!TryApply(GetPaintMesh(), out bool ready)) return;
+        Log.Out("[OcbCustomTextures] Block paint shader reload {0}",
+            ready ? "completed" : "deferred until the block paint material loads");
+    }
+
+    private static void LoadShaderPath(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            Log.Warning("Usage: ct shader load <bundle?asset>");
+            return;
+        }
+
+        DataLoader.DataPathIdentifier path = DataLoader.ParseDataPathIdentifier(value);
+        if (string.IsNullOrEmpty(path.BundlePath) || string.IsNullOrEmpty(path.AssetName))
+        {
+            Log.Error("[OcbCustomTextures] Invalid block paint shader path: {0}", value);
+            return;
+        }
+
+        if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Metal)
+            MetalShaderPath = path;
+        else
+            ShaderPath = path;
+        Enabled = true;
+        ReloadConfiguredShader();
+    }
+
+    private static string DescribeTexture(Texture texture)
+    {
+        if (texture == null) return "missing";
+        if (texture is Texture2DArray array)
+            return string.Format("{0} ({1} slices)", texture.name, array.depth);
+        return string.Format("{0} ({1})", texture.name, texture.GetType().Name);
+    }
+
+    private static void ReportStatus()
+    {
+        MeshDescription mesh = GetPaintMesh();
+        Material material = mesh != null ? mesh.material : null;
+        string name = material != null && material.shader != null
+            ? material.shader.name : "unavailable";
+        bool customActive = material != null && LoadedShader != null &&
+            material.shader == LoadedShader;
+        Log.Out("[OcbCustomTextures] Block paint shader setting: {0}; active shader: {1} ({2})",
+            Enabled ? "custom" : "game", name,
+            customActive ? "custom" : "not custom");
+        if (material == null) return;
+
+        Texture albedo = mesh.textureAtlas != null
+            ? mesh.textureAtlas.diffuseTexture : null;
+        Texture normal = mesh.textureAtlas != null
+            ? mesh.textureAtlas.normalTexture : null;
+        Texture specular = mesh.textureAtlas != null
+            ? mesh.textureAtlas.specularTexture : null;
+        Log.Out("[OcbCustomTextures] Block paint textures: material _MainTex={0}, _BumpMap={1}, _MetallicGlossMap={2}; atlas={3}, {4}, {5}",
+            DescribeTexture(material.GetTexture("_MainTex")),
+            DescribeTexture(material.GetTexture("_BumpMap")),
+            DescribeTexture(material.GetTexture("_MetallicGlossMap")),
+            DescribeTexture(albedo), DescribeTexture(normal), DescribeTexture(specular));
+    }
+
+    public static void ExecuteCommand(string command, string argument = null)
+    {
+        switch ((command ?? string.Empty).ToLowerInvariant())
+        {
+            case "status":
+                ReportStatus();
+                break;
+            case "on":
+                SetEnabled(true);
+                break;
+            case "off":
+                SetEnabled(false);
+                break;
+            case "toggle":
+                SetEnabled(!Enabled);
+                break;
+            case "reload":
+                ReloadConfiguredShader();
+                break;
+            case "load":
+                LoadShaderPath(argument);
+                break;
+            default:
+                Log.Warning("Usage: ct shader [status|on|off|toggle|reload|load <bundle?asset>]");
+                break;
+        }
+    }
+
+    private static void RestoreAndClearMaterialStates()
+    {
+        foreach (MaterialState state in MaterialStates)
+            if (state.Material != null && state.CustomShader != null &&
+                state.Material.shader == state.CustomShader && state.OriginalShader != null)
+                state.Material.shader = state.OriginalShader;
+        MaterialStates.Clear();
+    }
+
+    /// <summary>Loads world shader and mosaic settings before paint-atlas initialization, then applies them when assets are ready.</summary>
+    [HarmonyPatch(typeof(WorldGlobalFromXml), "Load")]
+    private static class WorldGlobalFromXmlLoad
+    {
+        private static void Prefix(XmlFile _xmlFile)
+        {
+            ParseConfiguration(_xmlFile != null && _xmlFile.XmlDoc != null
+                ? _xmlFile.XmlDoc.Root : null);
+        }
+
+        private static void Postfix() => ApplyIfReady();
+    }
+
+    /// <summary>Rebinds the custom shader after atlas arrays reload and releases arrays no longer referenced.</summary>
+    [HarmonyPatch(typeof(MeshDescription), "ReloadTextureArrays")]
+    private static class ReloadTextureArrays
+    {
+        private static void Postfix(MeshDescription __instance)
+            => ApplyToMesh(__instance);
+    }
+
+    /// <summary>Restores original material shaders and properties and releases world-scoped shader lookup resources.</summary>
+    [HarmonyPatch(typeof(GameManager), "SaveAndCleanupWorld")]
+    private static class SaveAndCleanupWorld
+    {
+        private static void Postfix() => RestoreAndClearMaterialStates();
+    }
+}

@@ -276,6 +276,7 @@ public static class PaintTextures
         // Patch textures right away
         // Re-Do when options change
         PatchCustomPaints();
+        PaintShader.ApplyIfReady();
     }
 
     // ####################################################################

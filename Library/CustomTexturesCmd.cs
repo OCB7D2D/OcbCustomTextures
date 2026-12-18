@@ -20,7 +20,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
 
     public override string getDescription() => "Custom Textures";
 
-    public override string getHelp() => "Custom Textures\n";
+    public override string getHelp() => "Custom Textures\n  ct shader [status|on|off|toggle|reload|load <bundle?asset>]\n";
 
     // ####################################################################
     // ####################################################################
@@ -233,11 +233,17 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
             // GrassTextures.PostProcessGrass();
 
         }
-
+        else if (_params.Count == 1 && _params[0] == "shader")
+        {
+            PaintShader.ExecuteCommand("status");
+        }
         else if (_params.Count == 2)
         {
             switch (_params[0])
             {
+                case "shader":
+                    PaintShader.ExecuteCommand(_params[1]);
+                    break;
                 case "dump":
                     MeshDescription dumpMesh = GetMesh(_params[1]);
                     if (dumpMesh == null) break;
@@ -260,7 +266,11 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                     break;
             }
         }
-        
+        else if (_params.Count == 3 && _params[0] == "shader" &&
+            _params[1] == "load")
+        {
+            PaintShader.ExecuteCommand("load", _params[2]);
+        }
         else if (_params.Count == 4)
         {
             switch (_params[0])

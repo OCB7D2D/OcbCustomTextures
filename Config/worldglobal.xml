@@ -1,0 +1,9 @@
+<configs>
+	<append xpath="/worldglobal">
+		<opaque-texture-shader>
+			<property name="Enabled" value="true"/>
+			<property name="Shader" value="#@modfolder(OcbCustomTextures):Resources/CustomTexturesShader.unity3d?assets/Shader/OpaqueTextureArray"/>
+			<property name="MetalShader" value="#@modfolder(OcbCustomTextures):Resources/CustomTexturesShader.metal.unity3d?assets/Shader/OpaqueTextureArray"/>
+		</opaque-texture-shader>
+	</append>
+</configs>

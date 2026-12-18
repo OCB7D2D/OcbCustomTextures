@@ -238,6 +238,25 @@ See https://github.com/OCB7D2D/OcbCustomTexturesPlants for more info
 
 Custom terrain textures are provided by the [OcbMicroSplat core mod][7].
 
+## Block paint shader
+
+On supported graphics APIs, block paint arrays must use matching filtering,
+wrapping, anisotropy, and mip bias.
+
+`Config/worldglobal.xml` enables the custom surface shader and selects the
+Metal-specific bundle on macOS. Set its `Enabled` property to `false` to keep the
+game's current block paint shader by default. In-game, `ct shader status` reports the
+selection, while `ct shader on`, `ct shader off`, and `ct shader toggle` switch it
+until the next world-global XML reload. Before exporting or replacing a loaded
+bundle, run `ct shader off` followed by `ct shader reload` to release the cached
+bundle. After export, run `ct shader on`. Use `ct shader load <bundle?asset>` to
+temporarily select another shader asset for the current graphics API.
+
+The shader casts shadows and matches the game's signed dominant-axis projection,
+reoriented normal maps, vertex sunlight occlusion, roughness conversion, and
+block damage overlays. It does not introduce additional blending between texture
+projections.
+
 ## Changelog
 
 ### Unreleased
@@ -245,6 +264,7 @@ Custom terrain textures are provided by the [OcbMicroSplat core mod][7].
 - Persist paint IDs through 1023 while preserving existing worlds.
 - Keep extended paint on items and across block, selection, prefab edits.
 - Prevent block-paint textures from exceeding graphics-device atlas limits.
+- Add a texture-array surface shader for block-paint textures.
 
 ### Version 0.9.0
 
