@@ -200,6 +200,10 @@ public static class OcbTextureUtils
     public static Texture2DArray ResizeTextureArray(CommandBuffer cmd, Texture2DArray array,
         int size, bool mipChain = false, bool linear = true, bool destroy = false)
     {
+        int limit = SystemInfo.maxTextureArraySlices;
+        if (size < 1 || limit < 1 || size > limit)
+            throw new ArgumentOutOfRangeException(nameof(size), size,
+                "Texture2DArray depth exceeds the graphics device limit of " + limit + " slices.");
         if (array.depth >= size) return array;
         // Create a copy and add space for more textures
         var copy = new Texture2DArray(array.width, array.height,

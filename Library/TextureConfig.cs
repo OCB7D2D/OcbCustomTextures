@@ -66,7 +66,8 @@ public class TextureConfig
 
         tiling = new UVRectTiling();
 
-        if (!xml.HasAttribute("id")) throw new Exception("Mandatory attribute `id` missing");
+        if (!xml.HasAttribute("id") || string.IsNullOrWhiteSpace(xml.GetAttribute("id")))
+            throw new ArgumentException("Mandatory attribute `id` must not be empty.", nameof(xml));
         if (!props.Contains("Albedo") && !props.Contains("Diffuse")) throw new Exception("Mandatory property `Albedo` missing");
         // if (!props.Contains("Normal")) throw new Exception("Mandatory property `Normal` missing");
         // if (!props.Contains("Material")) throw new Exception("Mandatory property `Material` missing");
@@ -76,6 +77,7 @@ public class TextureConfig
         // Numeric means overwrite existing
         ID = xml.GetAttribute("id");
         Name = xml.GetAttribute("name");
+        if (string.IsNullOrWhiteSpace(Name)) Name = ID;
 
         // Copied from `CreateBlockTextures`
         props.ParseString("Group", ref Group);
@@ -83,12 +85,19 @@ public class TextureConfig
         props.ParseBool("Hidden", ref Hidden);
         props.ParseInt("SortIndex", ref SortIndex);
 
-        tiling.uv.x = xml.HasAttribute("x") ? float.Parse(xml.GetAttribute("x"), CultureInfo.InvariantCulture) : 0;
-        tiling.uv.y = xml.HasAttribute("y") ? float.Parse(xml.GetAttribute("y"), CultureInfo.InvariantCulture) : 0;
-        tiling.uv.width = xml.HasAttribute("w") ? float.Parse(xml.GetAttribute("w"), CultureInfo.InvariantCulture) : 1;
-        tiling.uv.height = xml.HasAttribute("h") ? float.Parse(xml.GetAttribute("h"), CultureInfo.InvariantCulture) : 1;
-        tiling.blockW = xml.HasAttribute("blockw") ? int.Parse(xml.GetAttribute("blockw")) : 1;
-        tiling.blockH = xml.HasAttribute("blockh") ? int.Parse(xml.GetAttribute("blockh")) : 1;
+        if (!TryParseFiniteFloat(xml, "x", 0f, out float uvX) ||
+            !TryParseFiniteFloat(xml, "y", 0f, out float uvY) ||
+            !TryParseFiniteFloat(xml, "w", 1f, out float uvWidth) ||
+            !TryParseFiniteFloat(xml, "h", 1f, out float uvHeight))
+            throw new ArgumentException("Block paint texture UV coordinates must be finite numbers.", ID);
+        if (uvWidth <= 0f || uvHeight <= 0f)
+            throw new ArgumentException("Block paint texture UV width and height must be greater than zero.", ID);
+        if (!TryParsePositiveInt(xml, "blockw", 1, out int blockW) ||
+            !TryParsePositiveInt(xml, "blockh", 1, out int blockH))
+            throw new ArgumentException("Block paint texture blockw and blockh must be positive integers.", ID);
+        tiling.uv = new Rect(uvX, uvY, uvWidth, uvHeight);
+        tiling.blockW = blockW;
+        tiling.blockH = blockH;
 
         tiling.material = !props.Contains("Material") ? null :
             MaterialBlock.fromString(props.GetString("Material"));
@@ -97,7 +106,7 @@ public class TextureConfig
         tiling.bGlobalUV = props.Contains("GlobalUV") ?
             props.GetBool("GlobalUV") : false;
 
-        tiling.textureName = xml.HasAttribute("name") ? xml.GetAttribute("name") : ID;
+        tiling.textureName = Name;
 
         tiling.color = !props.Contains("Color") ? Color.white :
              StringParsers.ParseColor(props.GetString("Color"));
@@ -123,6 +132,31 @@ public class TextureConfig
             throw new Exception("Amount of specular maps different than albedo maps!");
 
         tiling.index = -1;
+    }
+
+    private static bool TryParseFiniteFloat(XElement xml, string attribute,
+        float fallback, out float value)
+    {
+        if (!xml.HasAttribute(attribute))
+        {
+            value = fallback;
+            return true;
+        }
+        return float.TryParse(xml.GetAttribute(attribute), NumberStyles.Float,
+            CultureInfo.InvariantCulture, out value) &&
+            !float.IsNaN(value) && !float.IsInfinity(value);
+    }
+
+    private static bool TryParsePositiveInt(XElement xml, string attribute,
+        int fallback, out int value)
+    {
+        if (!xml.HasAttribute(attribute))
+        {
+            value = fallback;
+            return true;
+        }
+        return int.TryParse(xml.GetAttribute(attribute), NumberStyles.Integer,
+            CultureInfo.InvariantCulture, out value) && value > 0;
     }
 
     // ####################################################################

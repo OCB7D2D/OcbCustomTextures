@@ -29,6 +29,8 @@ public static class PaintTextures
     // texture tiles for one given block paint texture.
     static int PaintsAdded = 0;
 
+    static int MaxTextureArrayDepth => SystemInfo.maxTextureArraySlices;
+
     // UvMap to resolve any block texture reference
     // Used to replace texture string ids in xml config
     static Dictionary<string, int> UvMap
@@ -71,7 +73,9 @@ public static class PaintTextures
 
     static int GetFreePaintID()
     {
-        for (var i = 1; i < BlockTextureData.list.Length; i++)
+        int limit = Math.Min(BlockTextureData.list.Length,
+            ExtendedPaintIds.PaintIdCapacity);
+        for (var i = 1; i < limit; i++)
             if (BlockTextureData.list[i] == null && !PaintIdMappings.IsReserved(i))
                 return i;
         throw new Exception("No more free Paint IDs");
@@ -129,6 +133,13 @@ public static class PaintTextures
             MissingPaintTexture.ClearRequirement();
             return;
         }
+        if (builtinPaints + PaintsAdded >= MaxTextureArrayDepth)
+        {
+            MissingPaintTexture.ClearRequirement();
+            Log.Error("[OcbCustomTextures] No texture atlas capacity remains for the missing-paint fallback; {0} removed custom paint IDs will stay unmapped.",
+                missingPaintIds.Count);
+            return;
+        }
 
         MissingPaintTexture.Require();
         ushort textureID = GetMissingPaintTextureID(atlas);
@@ -178,22 +189,31 @@ public static class PaintTextures
     static void InitPaintConfig()
     {
         var paint = MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
-        if (opaque == null) throw new Exception("MESH MISSING");
+        if (paint == null) throw new Exception("MESH MISSING");
         var atlas = paint.textureAtlas as TextureAtlasBlocks;
         if (atlas == null) throw new Exception("INVALID ATLAS TYPE");
         var paintAtlas = atlas;
         bool isDedicatedServer = GameManager.IsDedicatedServer;
-        if (builtinPaints == -1 && !isDedicatedServer)
+        if (!isDedicatedServer)
         {
-            if (paintAtlas.diffuseTexture is Texture2DArray albedo)
-                builtinPaints = albedo.depth;
-            else
-                throw new Exception("Albedo not a texture2Darray!");
+            int limit = MaxTextureArrayDepth;
+            if (limit <= 0)
+                throw new InvalidOperationException("The graphics device reported an invalid texture array slice limit.");
+            if (builtinPaints == -1)
+            {
+                if (paintAtlas.diffuseTexture is Texture2DArray albedo)
+                    builtinPaints = albedo.depth;
+                else
+                    throw new Exception("Albedo not a texture2Darray!");
+            }
+            if (builtinPaints > limit)
+                throw new InvalidOperationException("The vanilla block paint atlas exceeds the device texture array slice limit.");
         }
         // ToDo: Resize UvMapping in once go here!?
         if (BlockTextureData.list.Length < ExtendedPaintIds.PaintIdCapacity)
             Array.Resize(ref BlockTextureData.list, ExtendedPaintIds.PaintIdCapacity);
         var activePaintIds = new HashSet<int>();
+        var excludedConfigs = new List<TextureConfig>();
         foreach (TextureConfig cfg in PaintConfigs.Values)
         {
             if (long.TryParse(cfg.ID, System.Globalization.NumberStyles.Integer,
@@ -210,6 +230,13 @@ public static class PaintTextures
             }
             else
             {
+                if (!isDedicatedServer && (long)builtinPaints + PaintsAdded + cfg.Length > MaxTextureArrayDepth)
+                {
+                    excludedConfigs.Add(cfg);
+                    Log.Error("Block paint texture '{0}' needs {1} slices, but the texture atlas capacity is exhausted ({2}/{3}).",
+                        cfg.ID, cfg.Length, builtinPaints + PaintsAdded, MaxTextureArrayDepth);
+                    continue;
+                }
                 if (cfg.SortIndex < byte.MinValue || cfg.SortIndex > byte.MaxValue)
                     throw new ArgumentOutOfRangeException(nameof(cfg.SortIndex),
                         cfg.SortIndex, "SortIndex must be between 0 and 255.");
@@ -241,6 +268,8 @@ public static class PaintTextures
                 activePaintIds.Add(data.ID);
             }
         }
+        foreach (TextureConfig cfg in excludedConfigs)
+            PaintConfigs.Remove(cfg.ID);
         if (!isDedicatedServer)
             AddMissingPaints(paintAtlas, activePaintIds);
         PaintIdMappings.Save();
@@ -289,7 +318,7 @@ public static class PaintTextures
         if (GameManager.IsDedicatedServer) return;
         var paint = MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
         // ToDo: Resize UvMapping in once go here!?
-        if (opaque == null) throw new Exception("MESH MISSING");
+        if (paint == null) throw new Exception("MESH MISSING");
         var atlas = paint.textureAtlas as TextureAtlasBlocks;
         if (atlas == null) throw new Exception("INVALID ATLAS TYPE");
         if (!(atlas.diffuseTexture is Texture2DArray albedo2Darr))
@@ -547,8 +576,15 @@ public static class PaintTextures
             return texture;
         if (GameManager.IsDedicatedServer) return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
+        long requestedDepth = (long)texture.depth + PaintsAdded;
+        if (requestedDepth > MaxTextureArrayDepth)
+        {
+            Log.Error("[OcbCustomTextures] Cannot expand block paint texture atlas from {0} to {1} slices: device limit is {2}.",
+                texture.depth, requestedDepth, MaxTextureArrayDepth);
+            return texture;
+        }
         var copy = ResizeTextureArray(cmds, texture,
-            texture.depth + PaintsAdded, true, true);
+            (int)requestedDepth, true, true);
         try
         {
             foreach (TextureConfig cfg in PaintConfigs.Values)

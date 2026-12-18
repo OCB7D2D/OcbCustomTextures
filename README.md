@@ -91,10 +91,11 @@ present, `Albedo` takes precedence.
 ```xml
 <configs><append xpath="/paints">
   <!-- id: stable name for your custom paint; keep it unchanged to retain its world ID -->
+  <!-- name: localization key for the paint name; defaults to id -->
   <!-- x/y: offset for the UVs to offset the texture start -->
   <!-- w/h: width and height for how to paint the given textures, must not be zero! -->
   <!-- blockw/blockh: width and height to influence paint preview?, must not be zero! -->
-  <opaque id="bark_pine_all_faces" texture="txName_bark_pine_all_faces" x="0" y="0" w="2" h="2" blockw="2" blockh="2">
+  <opaque id="bark_pine_all_faces" name="txName_bark_pine_all_faces" x="0" y="0" w="2" h="2" blockw="2" blockh="2">
     <!-- Albedo texture is absolutely necessary, how else would you want to paint a block? -->
     <property name="Albedo" value="#@modfolder:Resources/Atlas.unity3d?assets/bark_pine_002_diffuse.jpg,assets/bark_pine_001_diffuse.jpg,assets/bark_pine_002_diffuse.jpg,assets/bark_pine_003_diffuse.jpg"/>
     <!-- Normal texture is also a must, although you may provide a fully neutral one [rgb => 0.5, 0.5, 1] (translating to normal vector [0, 0, 1]) -->
@@ -242,8 +243,8 @@ Custom terrain textures are provided by the [OcbMicroSplat core mod][7].
 ### Unreleased
 
 - Persist paint IDs through 1023 while preserving existing worlds.
-- Persist paint IDs through 1023 while preserving existing worlds.
 - Keep extended paint on items and across block, selection, prefab edits.
+- Prevent block-paint textures from exceeding graphics-device atlas limits.
 
 ### Version 0.9.0
 
