@@ -255,7 +255,7 @@ These seem implemented fully, but unused for now!
 
 ## Changelog
 
-### Unreleased
+### Version 1.0.0
 
 - Persist per-world paint IDs and show a generated symbol for removed paints
 - Increase the supported paint ID range to 1023 while retaining old world data
