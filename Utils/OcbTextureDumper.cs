@@ -148,6 +148,14 @@ public static class OcbTextureDumper
         return pixels;
     }
 
+    // BC5 stores normal X and Y in the red and green channels.
+    // Move X to alpha so the standard decoder can reconstruct Z.
+    public static Color[] UnpackNormalPixelsRG(Color[] pixels)
+    {
+        for (int i = pixels.Length - 1; i >= 0; i--) pixels[i].a = pixels[i].r;
+        return UnpackNormalPixels(pixels);
+    }
+
     // Somehow normals in Texture2DArray seem to have xy axis switched
     // This has also been verified in the shader as shadows didn't match
     // I assume 7D2D uses old MicroSplat version that had this inverted!?

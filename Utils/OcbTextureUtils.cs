@@ -250,7 +250,7 @@ public static class OcbTextureUtils
     // ####################################################################
     // ####################################################################
 
-    static int GetMipMapOffset()
+    internal static int GetMipMapOffset()
     {
         int quality = GameOptionsManager.GetTextureQuality();
         return quality > 2 ? 2 : quality;
@@ -280,7 +280,7 @@ public static class OcbTextureUtils
     }
 
     internal static void ValidatePatchTextureSource(Texture2DArray destination, int slice,
-        Texture texture, int sourceSlice, string sourceName = null)
+        Texture texture, int sourceSlice, string sourceName = null, bool convertNormal = false)
     {
         string source = string.IsNullOrEmpty(sourceName) ? string.Empty : " '" + sourceName + "'";
         int offset = GetMipMapOffset();
@@ -288,11 +288,14 @@ public static class OcbTextureUtils
             throw new InvalidOperationException("Invalid block paint destination slice " + slice + ".");
         if (texture == null)
             throw new InvalidOperationException("Missing block paint texture source" + source + " for slice " + slice + ".");
+        bool compatible = GraphicsFormatUtility.GetLinearFormat(texture.graphicsFormat) ==
+            GraphicsFormatUtility.GetLinearFormat(destination.graphicsFormat);
+        if (convertNormal && destination.format == TextureFormat.BC5 &&
+            GraphicsFormatUtility.GetLinearFormat(texture.graphicsFormat) == GraphicsFormat.RGBA_DXT5_UNorm)
+            compatible = true;
         if (offset < 0 || offset >= texture.mipmapCount ||
             (texture is Texture2DArray array && (sourceSlice < 0 || sourceSlice >= array.depth)) ||
-            (!(texture is Texture2DArray) && (!(texture is Texture2D) || sourceSlice != 0)) ||
-            GraphicsFormatUtility.GetLinearFormat(texture.graphicsFormat) !=
-                GraphicsFormatUtility.GetLinearFormat(destination.graphicsFormat))
+            (!(texture is Texture2DArray) && (!(texture is Texture2D) || sourceSlice != 0)) || !compatible)
             throw new InvalidOperationException("Invalid or incompatible block paint texture source" + source + " for slice " + slice + ".");
         for (int mip = 0; mip < destination.mipmapCount; mip++)
         {

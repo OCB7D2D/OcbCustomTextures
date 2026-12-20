@@ -36,6 +36,7 @@ internal static class CustomTexturesReload
         internal int Slice;
         internal Texture Source;
         internal int SourceSlice;
+        internal bool QualityMatched;
     }
 
     private sealed class MosaicSnapshot : IDisposable
@@ -412,7 +413,12 @@ internal static class CustomTexturesReload
             using (new OcbTextureUtils.ResetQualitySettings())
             {
                 foreach (TextureCopy copy in copies)
-                    OcbTextureUtils.PatchTexture(commands, copy.Destination, copy.Slice, copy.Source, copy.SourceSlice);
+                {
+                    if (copy.QualityMatched)
+                        for (int mip = 0; mip < copy.Destination.mipmapCount; mip++)
+                            commands.CopyTexture(copy.Source, copy.SourceSlice, mip, copy.Destination, copy.Slice, mip);
+                    else OcbTextureUtils.PatchTexture(commands, copy.Destination, copy.Slice, copy.Source, copy.SourceSlice);
+                }
                 Graphics.ExecuteCommandBuffer(commands);
             }
         }
@@ -431,9 +437,20 @@ internal static class CustomTexturesReload
             ? OcbTextureUtils.LoadTexture(source.Path.BundlePath, source.Assets[index], out int sourceSlice)
             : OcbTextureUtils.LoadTexture(OcbCustomTextures.CommonBundle, fallback, out sourceSlice);
         if (texture != null && source != null && !source.Path.IsBundle) temporary.Add(texture);
+        bool convert = channel == 1 && destination.format == TextureFormat.BC5 &&
+            texture != null && GraphicsFormatUtility.GetLinearFormat(texture.graphicsFormat) == GraphicsFormat.RGBA_DXT5_UNorm;
         OcbTextureUtils.ValidatePatchTextureSource(destination, slice, texture, sourceSlice,
-            source != null ? source.Assets[index] : fallback);
-        copies.Add(new TextureCopy { Destination = destination, Slice = slice, Source = texture, SourceSlice = sourceSlice });
+            source != null ? source.Assets[index] : fallback, convert);
+        if (convert)
+        {
+            using (new OcbTextureUtils.ResetQualitySettings())
+                texture = PaintNormalBC5.ConvertPatch(texture, sourceSlice, destination.width,
+                    destination.height, destination.mipmapCount, OcbTextureUtils.GetMipMapOffset());
+            temporary.Add(texture);
+            sourceSlice = 0;
+        }
+        copies.Add(new TextureCopy { Destination = destination, Slice = slice, Source = texture,
+            SourceSlice = sourceSlice, QualityMatched = convert });
     }
 
     // ####################################################################
@@ -484,7 +501,8 @@ internal static class CustomTexturesReload
         Texture2DArray[] banks = GetMosaicBanks(array, mosaic, channel);
         int bankSize = PaintTextures.BankSize;
         bool bc1 = array.format == TextureFormat.DXT1, bc3 = array.format == TextureFormat.DXT5;
-        if (!bc1 && !bc3 && array.format != TextureFormat.RGBA32 && array.format != TextureFormat.RGB24)
+        bool bc5 = channel == 1 && array.format == TextureFormat.BC5;
+        if (!bc1 && !bc3 && !bc5 && array.format != TextureFormat.RGBA32 && array.format != TextureFormat.RGB24)
             throw new NotSupportedException("Cannot encode an image for block paint texture format " + array.format + ".");
         if (channel == 1 && (bc1 || array.format == TextureFormat.RGB24))
             throw new NotSupportedException("Block paint normal textures require an alpha channel for the X component.");
@@ -531,9 +549,16 @@ internal static class CustomTexturesReload
                     }
                     slice.Apply(true, false);
                     if (bc1 || bc3) slice.Compress(true);
-                    if (slice.format != array.format || slice.graphicsFormat != array.graphicsFormat || slice.mipmapCount < array.mipmapCount)
+                    if (slice.mipmapCount < array.mipmapCount || (bc5 ? slice.format != TextureFormat.RGBA32 :
+                        slice.format != array.format || slice.graphicsFormat != array.graphicsFormat))
                         throw new NotSupportedException("Image conversion did not produce block paint atlas format " + array.graphicsFormat + ".");
-                    slice.Apply(false, !array.isReadable);
+                    slice.Apply(false, bc5 || !array.isReadable);
+                    if (bc5)
+                    {
+                        Texture2D converted = PaintNormalBC5.ConvertSlice(slice, 0, array.width, array.height, array.mipmapCount, 0);
+                        slices[i] = converted;
+                        UnityEngine.Object.Destroy(slice);
+                    }
                 }
                 for (int i = 0; i < slices.Count; i++)
                 {

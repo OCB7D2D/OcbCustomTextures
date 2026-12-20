@@ -1,0 +1,86 @@
+#pragma kernel EncodeArray SOURCE_ARRAY
+#pragma kernel Encode2D SOURCE_2D
+
+#if defined(SOURCE_ARRAY)
+Texture2DArray<float4> Source;
+#else
+Texture2D<float4> Source;
+#endif
+RWStructuredBuffer<uint4> Blocks;
+uint Width, Height, Mip, FirstSlice, BlocksX, BlocksY;
+
+uint2 EncodeChannel(float values[16])
+{
+    float minimum = 1.0, maximum = 0.0;
+    [unroll] for (uint sampleIndex = 0; sampleIndex < 16; sampleIndex++)
+    {
+        minimum = min(minimum, values[sampleIndex]);
+        maximum = max(maximum, values[sampleIndex]);
+    }
+    uint a = (uint)round(saturate(maximum) * 255.0);
+    uint b = (uint)round(saturate(minimum) * 255.0);
+    uint low = a | (b << 8), high = 0;
+    // Equal BC4 endpoints use a different palette with explicit zero and one entries.
+    if (a != b)
+    {
+        float palette[8];
+        palette[0] = a / 255.0;
+        palette[1] = b / 255.0;
+        [unroll] for (uint p = 2; p < 8; p++)
+            palette[p] = ((8.0 - p) * palette[0] + (p - 1.0) * palette[1]) / 7.0;
+        [unroll] for (uint i = 0; i < 16; i++)
+        {
+            uint best = 0;
+            float error = abs(values[i] - palette[0]);
+            [unroll] for (uint p = 1; p < 8; p++)
+            {
+                float candidate = abs(values[i] - palette[p]);
+                if (candidate < error) { error = candidate; best = p; }
+            }
+            uint bit = 16 + 3 * i;
+            if (bit < 32)
+            {
+                low |= best << bit;
+                if (bit > 29) high |= best >> (32 - bit);
+            }
+            else high |= best << (bit - 32);
+        }
+    }
+    return uint2(low, high);
+}
+
+[numthreads(8, 8, 1)]
+void EncodeArray(uint3 id : SV_DispatchThreadID)
+{
+#if defined(SOURCE_ARRAY)
+    if (id.x >= BlocksX || id.y >= BlocksY) return;
+    float xs[16], ys[16];
+    [unroll] for (uint y = 0; y < 4; y++)
+        [unroll] for (uint x = 0; x < 4; x++)
+        {
+            float4 value = Source.Load(int4(min(id.x * 4 + x, Width - 1),
+                min(id.y * 4 + y, Height - 1), FirstSlice + id.z, Mip));
+            xs[y * 4 + x] = value.r * value.a;
+            ys[y * 4 + x] = value.g;
+        }
+    Blocks[(id.z * BlocksY + id.y) * BlocksX + id.x] = uint4(EncodeChannel(xs), EncodeChannel(ys));
+#endif
+}
+
+[numthreads(8, 8, 1)]
+void Encode2D(uint3 id : SV_DispatchThreadID)
+{
+#if defined(SOURCE_2D)
+    if (id.x >= BlocksX || id.y >= BlocksY) return;
+    float xs[16], ys[16];
+    [unroll] for (uint y = 0; y < 4; y++)
+        [unroll] for (uint x = 0; x < 4; x++)
+        {
+            float4 value = Source.Load(int3(min(id.x * 4 + x, Width - 1),
+                min(id.y * 4 + y, Height - 1), Mip));
+            xs[y * 4 + x] = value.r * value.a;
+            ys[y * 4 + x] = value.g;
+        }
+    Blocks[id.y * BlocksX + id.x] = uint4(EncodeChannel(xs), EncodeChannel(ys));
+#endif
+}

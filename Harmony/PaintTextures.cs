@@ -464,7 +464,6 @@ public static class PaintTextures
 
     private static void PatchCustomPaints(int addedPaints, int totalPaints)
     {
-        if (PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired) return;
         if (GameManager.IsDedicatedServer) return;
         var paint = MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
         // ToDo: Resize UvMapping in once go here!?
@@ -489,6 +488,7 @@ public static class PaintTextures
             using (ResetQualitySettings reset = new ResetQualitySettings())
             {
                 Graphics.ExecuteCommandBuffer(cmds);
+                normalBanks = ConvertNormalBanks(norm2Darr, normalBanks);
             }
 
             long albedoBytes = 0, normalBytes = 0, moerBytes = 0;
@@ -716,7 +716,7 @@ public static class PaintTextures
         string channel, int channelIndex)
     {
         if (!Ready || GameManager.IsDedicatedServer) return texture;
-        if (PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired && !PaintMosaicOverrides.HasOverrides)
+        if (channelIndex != 1 && PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired && !PaintMosaicOverrides.HasOverrides)
             return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
         using (ResetQualitySettings reset = new ResetQualitySettings())
@@ -728,9 +728,10 @@ public static class PaintTextures
             try
             {
                 banks = apply(texture, cmds, temporaryTextures);
+                Graphics.ExecuteCommandBuffer(cmds);
+                if (channelIndex == 1) banks = ConvertNormalBanks(texture, banks);
                 bool estimated = TryGetTextureArrayUsageBytes(
                     texture, banks, out long totalBytes, out long addedBytes);
-                Graphics.ExecuteCommandBuffer(cmds);
                 previous = ReplaceExtraBanks(channelIndex, banks);
                 PaintMosaicOverrides.ApplyChannel(banks[0], channel);
                 OcbCustomTextures.ReleaseTexture(texture, banks[0]);
@@ -778,6 +779,21 @@ public static class PaintTextures
         CommandBuffer cmds, List<Texture> temporaryTextures)
         => ApplyTextures(texture, cmds, temporaryTextures, x => x.Normal,
             "assets/defaultnormal.png", false);
+
+    static Texture2DArray[] ConvertNormalBanks(Texture2DArray original, Texture2DArray[] banks)
+    {
+        foreach (Texture2DArray bank in banks)
+            if (bank.format != TextureFormat.DXT5)
+            {
+                Log.Warning("[OcbCustomTextures] Cannot convert block paint normal format {0} to BC5; keeping the original format.", bank.format);
+                return banks;
+            }
+        if (!PaintNormalBC5.IsAvailable()) return banks;
+        Texture2DArray[] converted = PaintNormalBC5.ConvertBanks(banks);
+        DestroyBanks(original, banks);
+        Log.Out("[OcbCustomTextures] Converted block paint normal texture banks from BC3 to BC5 without smoothing.");
+        return converted;
+    }
 
     static Texture2DArray[] ApplySpecularTexture(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)

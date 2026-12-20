@@ -62,8 +62,8 @@ internal static class PaintShader
             {
                 if (!bool.TryParse(enabled, out bool parsed))
                     Log.Error("[OcbCustomTextures] Invalid block paint shader Enabled value: {0}", enabled);
-                else if (!parsed && PaintTextures.Ready && PaintTextures.BankCount > 1)
-                    Log.Error("[OcbCustomTextures] Cannot disable the block paint shader while multiple texture banks are active.");
+                else if (!parsed && PaintTextures.Ready && (PaintTextures.BankCount > 1 || UsesBC5Normals()))
+                    Log.Error("[OcbCustomTextures] Cannot disable the block paint shader while multiple banks or BC5 normals are active.");
                 else Enabled = parsed;
             }
             ShaderPath = GetPath(props, "Shader", ShaderPath);
@@ -71,7 +71,7 @@ internal static class PaintShader
             foreach (var property in props.Values)
             {
                 if (!property.Key.StartsWith("_", System.StringComparison.Ordinal)) continue;
-                if (property.Key == "_OcbBankSize" || property.Key == "_OcbMosaicLookupSize")
+                if (property.Key == "_OcbBankSize" || property.Key == "_OcbMosaicLookupSize" || property.Key == "_OcbNormalBC5")
                 {
                     Log.Error("[OcbCustomTextures] Shader property {0} is managed by the block paint texture atlas.", property.Key);
                     continue;
@@ -146,6 +146,19 @@ internal static class PaintShader
         Log.Out("[OcbCustomTextures] Loaded block paint shader {0} ({1})",
             path.AssetName, isMetal ? "Metal" : "non-Metal");
         return shader;
+    }
+
+    internal static ComputeShader LoadNormalConverter()
+    {
+        Shader shader = Enabled ? LoadConfiguredShader() : null;
+        if (shader == null || shader.FindPropertyIndex("_OcbNormalBC5") < 0) return null;
+        return AssetBundleManager.Instance.Get<ComputeShader>(LoadedBundlePath, "assets/Shader/OpaqueNormalToBC5");
+    }
+
+    private static bool UsesBC5Normals()
+    {
+        MeshDescription mesh = GetPaintMesh();
+        return mesh?.textureAtlas?.normalTexture is Texture2DArray array && array.format == TextureFormat.BC5;
     }
 
     internal static void RequireBankSupport()
@@ -279,6 +292,8 @@ internal static class PaintShader
         material.SetTexture("_MainTex", mesh.textureAtlas.diffuseTexture);
         material.SetTexture("_BumpMap", mesh.textureAtlas.normalTexture);
         material.SetTexture("_MetallicGlossMap", mesh.textureAtlas.specularTexture);
+        if (material.HasProperty("_OcbNormalBC5"))
+            material.SetFloat("_OcbNormalBC5", UsesBC5Normals() ? 1 : 0);
         if (material.HasProperty("_OcbMosaicLookupSize"))
         {
             Texture2D lookup = PaintTextures.Ready ? GetMosaicLookup(mesh) : null;
@@ -320,6 +335,11 @@ internal static class PaintShader
         ready = true;
         Shader shader = Enabled ? LoadConfiguredShader() : null;
         if (Enabled && shader == null) return false;
+        if (UsesBC5Normals() && (shader == null || shader.FindPropertyIndex("_OcbNormalBC5") < 0))
+        {
+            Log.Error("[OcbCustomTextures] The selected block paint shader does not support active BC5 normals.");
+            return false;
+        }
         if (PaintTextures.BankCount > 1) RequireBankSupport();
         SetMaterialShader(mesh, mesh.material, shader);
         SetMaterialShader(mesh, mesh.materialDistant, shader);
@@ -340,9 +360,9 @@ internal static class PaintShader
 
     private static void SetEnabled(bool enabled)
     {
-        if (!enabled && PaintTextures.Ready && PaintTextures.BankCount > 1)
+        if (!enabled && PaintTextures.Ready && (PaintTextures.BankCount > 1 || UsesBC5Normals()))
         {
-            Log.Error("[OcbCustomTextures] Cannot disable the block paint shader while multiple texture banks are active.");
+            Log.Error("[OcbCustomTextures] Cannot disable the block paint shader while multiple banks or BC5 normals are active.");
             return;
         }
         bool previous = Enabled;

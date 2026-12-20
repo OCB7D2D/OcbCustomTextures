@@ -296,14 +296,15 @@ leaving already exported files in place.
 Metal-specific bundle on macOS. Set its `Enabled` property to `false` to keep the
 game's current block paint shader by default. In-game, `ct shader status` reports the
 selection, while `ct shader on`, `ct shader off`, and `ct shader toggle` switch it
-until the next world-global XML reload. Before exporting or replacing a loaded
-bundle, run `ct shader off` followed by `ct load shader` to release the cached
-bundle. After export, run `ct shader on`. The shader cannot be disabled while
-multiple banks are active; reload the world with fewer textures before disabling it.
+until the next world-global XML reload. The shader cannot be disabled while multiple
+banks or BC5 normals are active. To replace a loaded bundle in that case, first
+select another compatible shader bundle; otherwise, run `ct shader off` followed
+by `ct load shader` to release the cached bundle.
 Use `ct load shader [bundle?asset]` to reload the configured shader or temporarily
 select another shader asset for the current graphics API. Any replacement shader
-must support the bank properties and variants when multiple banks are in use. The
-existing `ct shader reload` and `ct shader load` commands remain available.
+must support the bank properties and variants when multiple banks are in use and
+`_OcbNormalBC5` when BC5 normals are active. The existing `ct shader reload` and
+`ct shader load` commands remain available.
 
 Numeric shader properties can be configured globally on `opaque-texture-shader`:
 
@@ -327,6 +328,16 @@ The custom shader preserves the game's block damage, lighting, and texture
 projection behavior. Paint mosaics also filter across tile boundaries instead
 of wrapping each tile independently.
 
+BC3 and BC5 both occupy 16 bytes per 4×4 block (8 bits per pixel), so converting
+an array at the same dimensions and mip levels does not increase VRAM use. BC5
+compresses the two normal-map components in separate channels, preserving finer
+normal detail for lighting than BC3's color-oriented encoding. Conversion cannot
+recover detail already lost by a BC3 source.
+
+When BC5, compute shaders, and GPU readback are supported, block-paint normal
+arrays are converted from BC3 to BC5 without smoothing. Otherwise the original
+format is retained and a warning is logged. The shader bundle must include the
+BC5 converter.
 
 ## Block paint texture reloads
 
@@ -340,11 +351,11 @@ configured custom sources cannot be restored this way.
 `ct load texture <id> <albedo|normal|specular> <png>` temporarily replaces one
 channel with a PNG of the entire mosaic (aliases `diffuse` and `moer` are accepted).
 The image must be a grid of square tiles matching the mosaic's layout. Normal PNGs
-use RGB normal-map encoding; X is packed into alpha for the game's block paint array.
-Only DXT1, DXT5, RGB24 and RGBA32 arrays are supported, and normal arrays require
-alpha. Height and MicroSplat reloads are not available without the conversion path.
-Changes last until the texture arrays or configured sources are reloaded, or the
-world is reloaded.
+use RGB normal-map encoding; X is packed into alpha before conversion for the
+block paint array. DXT1, DXT5, RGB24 and RGBA32 arrays are also supported.
+Height and MicroSplat reloads are not available without the conversion path.
+Changes last until the texture arrays or configured sources are reloaded, or
+the world is reloaded.
 
 ## Changelog
 
@@ -360,6 +371,7 @@ world is reloaded.
 - Allow numeric block-paint shader properties to be configured in XML.
 - Support multiple block-paint texture banks (support up to 4096 slices).
 - Improve filtering across block-paint mosaic boundaries.
+- Improve block-paint normal-map detail with BC5 at the same VRAM cost.
 
 ### Version 0.9.0
 

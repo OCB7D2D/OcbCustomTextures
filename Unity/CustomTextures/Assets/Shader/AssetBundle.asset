@@ -56,3 +56,4 @@ MonoBehaviour:
   StripHdrForDeferred: 1
   Objects:
   - {fileID: 4800000, guid: e0e496b6b89c4df28103a1b2474ca2ac, type: 3}
+  - {fileID: 7200000, guid: 5191694e49d448518f13dc8691b49c62, type: 3}

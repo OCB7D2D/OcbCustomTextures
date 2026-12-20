@@ -314,8 +314,8 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                 {
                     int globalSlice = bankSize > 0 ? b * bankSize + i : i;
                     var dst = string.Format("{0}/array.{1}.normal.png", path, globalSlice);
-                    // Block paint atlas seems to not use unity normal packing!?
-                    if (name == "opaque") DumpTexure(dst, banks[b], i, true, UnpackNormalPixels);
+                    if (name == "opaque") DumpTexure(dst, banks[b], i, true,
+                        banks[b].format == TextureFormat.BC5 ? new Func<Color[], Color[]>(UnpackNormalPixelsRG) : UnpackNormalPixels);
                     else DumpTexure(dst, banks[b], i, true);
                     yield return null;
                 }
