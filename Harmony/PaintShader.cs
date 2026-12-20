@@ -216,47 +216,55 @@ internal static class PaintShader
             ready ? string.Empty : "; selection will apply when the block paint material loads");
     }
 
-    private static void ReloadConfiguredShader()
+    internal static bool IsEnabled => Enabled;
+    internal static string LoadedBundle => LoadedBundlePath;
+
+    internal static bool ApplyReload(out bool ready)
+        => TryApply(GetPaintMesh(), out ready);
+
+    /// <summary>Snapshots shader selection and loaded-bundle state for rollback when a reload fails.</summary>
+    internal sealed class ReloadState
     {
-        string bundlePath = LoadedBundlePath;
-        RestoreAndClearMaterialStates();
+        internal DataLoader.DataPathIdentifier ShaderPath, MetalShaderPath;
+        internal Shader Shader;
+        internal string Bundle, Asset;
+        internal bool Enabled;
+    }
+
+    internal static ReloadState CaptureReload() => new ReloadState
+    {
+        ShaderPath = ShaderPath,
+        MetalShaderPath = MetalShaderPath,
+        Shader = LoadedShader,
+        Bundle = LoadedBundlePath,
+        Asset = LoadedAssetName,
+        Enabled = Enabled
+    };
+
+    internal static void RestoreReload(ReloadState state)
+    {
+        ShaderPath = state.ShaderPath;
+        MetalShaderPath = state.MetalShaderPath;
+        LoadedShader = state.Shader;
+        LoadedBundlePath = state.Bundle;
+        LoadedAssetName = state.Asset;
+        Enabled = state.Enabled;
+    }
+
+    internal static void PrepareReload()
+    {
         LoadedShader = null;
         LoadedBundlePath = null;
         LoadedAssetName = null;
-        if (!string.IsNullOrEmpty(bundlePath))
-            AssetBundleManager.Instance.Unload(bundlePath);
-
-        if (!Enabled)
-        {
-            Log.Out("[OcbCustomTextures] Block paint shader bundle unloaded; shader remains disabled");
-            return;
-        }
-        if (!TryApply(GetPaintMesh(), out bool ready)) return;
-        Log.Out("[OcbCustomTextures] Block paint shader reload {0}",
-            ready ? "completed" : "deferred until the block paint material loads");
     }
 
-    private static void LoadShaderPath(string value)
+    internal static void SelectShader(DataLoader.DataPathIdentifier path)
     {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            Log.Warning("Usage: ct shader load <bundle?asset>");
-            return;
-        }
-
-        DataLoader.DataPathIdentifier path = DataLoader.ParseDataPathIdentifier(value);
-        if (string.IsNullOrEmpty(path.BundlePath) || string.IsNullOrEmpty(path.AssetName))
-        {
-            Log.Error("[OcbCustomTextures] Invalid block paint shader path: {0}", value);
-            return;
-        }
-
         if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Metal)
             MetalShaderPath = path;
         else
             ShaderPath = path;
         Enabled = true;
-        ReloadConfiguredShader();
     }
 
     private static string DescribeTexture(Texture texture)
@@ -273,8 +281,9 @@ internal static class PaintShader
         Material material = mesh != null ? mesh.material : null;
         string name = material != null && material.shader != null
             ? material.shader.name : "unavailable";
-        bool customActive = material != null && LoadedShader != null &&
-            material.shader == LoadedShader;
+        bool customActive = material != null && MaterialStates.Exists(state =>
+            ReferenceEquals(state.Material, material) && state.CustomShader != null &&
+            material.shader == state.CustomShader);
         Log.Out("[OcbCustomTextures] Block paint shader setting: {0}; active shader: {1} ({2})",
             Enabled ? "custom" : "game", name,
             customActive ? "custom" : "not custom");
@@ -310,10 +319,13 @@ internal static class PaintShader
                 SetEnabled(!Enabled);
                 break;
             case "reload":
-                ReloadConfiguredShader();
+                CustomTexturesReload.ExecuteShader(null);
                 break;
             case "load":
-                LoadShaderPath(argument);
+                if (string.IsNullOrWhiteSpace(argument))
+                    Log.Warning("Usage: ct shader load <bundle?asset>");
+                else
+                    CustomTexturesReload.ExecuteShader(argument);
                 break;
             default:
                 Log.Warning("Usage: ct shader [status|on|off|toggle|reload|load <bundle?asset>]");
@@ -348,13 +360,20 @@ internal static class PaintShader
     private static class ReloadTextureArrays
     {
         private static void Postfix(MeshDescription __instance)
-            => ApplyToMesh(__instance);
+        {
+            ApplyToMesh(__instance);
+            OcbCustomTextures.ReleaseRetiredTextures();
+        }
     }
 
     /// <summary>Restores original material shaders and properties and releases world-scoped shader lookup resources.</summary>
     [HarmonyPatch(typeof(GameManager), "SaveAndCleanupWorld")]
     private static class SaveAndCleanupWorld
     {
-        private static void Postfix() => RestoreAndClearMaterialStates();
+        private static void Postfix()
+        {
+            RestoreAndClearMaterialStates();
+            OcbCustomTextures.ReleaseRetiredTextures(force: true);
+        }
     }
 }

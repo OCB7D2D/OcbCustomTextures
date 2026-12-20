@@ -34,7 +34,9 @@ public class TextureAssetUrl
     // ####################################################################
     // ####################################################################
 
-    public Texture2D LoadTexture2D()
+    public Texture2D LoadTexture2D() => LoadTexture2D(false);
+
+    public Texture2D LoadTexture2D(bool linear)
     {
         if (Path.IsBundle)
         {
@@ -47,7 +49,7 @@ public class TextureAssetUrl
             // Not recommended at all to do it this way!
             // May or may not work, so beware!
             var data = File.ReadAllBytes(Assets[0]);
-            var tex = new Texture2D(2, 2);
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, true, linear);
             try
             {
                 if (!tex.LoadImage(data))

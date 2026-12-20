@@ -259,14 +259,33 @@ Metal-specific bundle on macOS. Set its `Enabled` property to `false` to keep th
 game's current block paint shader by default. In-game, `ct shader status` reports the
 selection, while `ct shader on`, `ct shader off`, and `ct shader toggle` switch it
 until the next world-global XML reload. Before exporting or replacing a loaded
-bundle, run `ct shader off` followed by `ct shader reload` to release the cached
-bundle. After export, run `ct shader on`. Use `ct shader load <bundle?asset>` to
-temporarily select another shader asset for the current graphics API.
+bundle, run `ct shader off` followed by `ct load shader` to release the cached
+bundle. After export, run `ct shader on`. Use `ct load shader [bundle?asset]` to
+reload the configured shader or temporarily select another shader asset for the
+current graphics API. The existing `ct shader reload` and `ct shader load` commands
+remain available.
 
 The shader casts shadows and matches the game's signed dominant-axis projection,
 reoriented normal maps, vertex sunlight occlusion, roughness conversion, and
 block damage overlays. It does not introduce additional blending between texture
 projections.
+
+## Block paint texture reloads
+
+In an active client world, `ct load texture <id>` reloads configured custom sources
+for the block paint texture ID's entire mosaic. Before replacing source bundles, use
+`ct load texture <id> unload`; this releases cached bundles without destroying live
+assets. Run the reload command after replacing them. IDs refer to texture IDs from
+`ct uvs opaque`, not paint IDs; vanilla textures without configured custom sources
+cannot be restored this way.
+
+`ct load texture <id> <albedo|normal|specular> <png>` temporarily replaces one
+channel with a PNG of the entire mosaic (aliases `diffuse` and `moer` are accepted).
+The image must be a grid of square tiles matching the mosaic's layout. Normal PNGs
+use RGB normal-map encoding; X is packed into alpha for the game's block paint array.
+Only DXT1, DXT5, RGB24 and RGBA32 arrays are supported, and normal arrays require
+alpha. Height and MicroSplat reloads are not available without the conversion path.
+Changes last until the texture arrays are reloaded or the world is reloaded.
 
 ## Changelog
 
@@ -277,6 +296,7 @@ projections.
 - Prevent block-paint textures from exceeding graphics-device atlas limits.
 - Add a texture-array surface shader for block-paint textures.
 - Spread texture-atlas exports across frames to keep large dumps responsive.
+- Add commands to reload shader bundles and block-paint mosaics.
 
 ### Version 0.9.0
 

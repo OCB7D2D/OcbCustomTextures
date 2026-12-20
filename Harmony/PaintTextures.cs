@@ -25,6 +25,9 @@ public static class PaintTextures
     static readonly Dictionary<string, TextureConfig> PaintConfigs
         = new Dictionary<string, TextureConfig>();
 
+    internal static IEnumerable<TextureConfig> ConfiguredTextures => PaintConfigs.Values;
+    internal static bool Ready { get; private set; }
+
     // Need to count this seperately, as we may add multiple
     // texture tiles for one given block paint texture.
     static int PaintsAdded = 0;
@@ -40,8 +43,22 @@ public static class PaintTextures
     // Parse the block paint/texture configs
     // ####################################################################
 
+    static void ValidatePaintMosaic(TextureConfig texture)
+    {
+        double width = Math.Round(texture.tiling.uv.width);
+        double height = Math.Round(texture.tiling.uv.height);
+        if (width >= 1 && height >= 1 &&
+            Math.Abs(texture.tiling.uv.width - width) <= 0.001 &&
+            Math.Abs(texture.tiling.uv.height - height) <= 0.001 &&
+            width * height != texture.Length)
+            throw new InvalidOperationException(string.Format(
+                "Block paint '{0}' has a {1}x{2} mosaic but supplies {3} tiles.",
+                texture.ID, width, height, texture.Length));
+    }
+
     static void ParsePaintConfig(XElement root)
     {
+        Ready = false;
         UvMap.Clear();
         PaintsAdded = 0;
         PaintConfigs.Clear();
@@ -50,6 +67,9 @@ public static class PaintTextures
             if (el.Name != "opaque") continue;
             var props = OcbCustomTextures.GetDynamicProperties(el);
             var texture = new TextureConfig(el, props);
+            if (!long.TryParse(texture.ID, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out long _))
+                ValidatePaintMosaic(texture);
             PaintConfigs[texture.ID] = texture;
         }
         PaintIdMappings.PrepareForLoad();
@@ -276,7 +296,15 @@ public static class PaintTextures
         // Patch textures right away
         // Re-Do when options change
         PatchCustomPaints();
+        Ready = !isDedicatedServer;
         PaintShader.ApplyIfReady();
+    }
+
+    /// <summary>Suspends asynchronous normal work and clears world-scoped atlas state before teardown.</summary>
+    [HarmonyPatch(typeof(GameManager), "SaveAndCleanupWorld")]
+    private static class SaveAndCleanupWorld
+    {
+        private static void Prefix() => Ready = false;
     }
 
     // ####################################################################

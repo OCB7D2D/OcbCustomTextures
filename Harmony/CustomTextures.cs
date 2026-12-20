@@ -1,6 +1,5 @@
 using HarmonyLib;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using System.Xml.Linq;
 using UnityEngine;
@@ -89,21 +88,29 @@ public class OcbCustomTextures : IModApi
         if (prop.Attribute("name").Value != name) return;
         if (!prop.HasAttribute("value")) return;
         var value = prop.Attribute("value").Value;
-        if (value.All(x => x >= '0' && x <= '9' || x == ',')) return;
+        if (IsNumericTextureList(value)) return;
         // Update the XML Attribute for vanilla to parse
         var resolved = ResolveTextureIDs(value);
         prop.SetAttributeValue("value", resolved);
         // Check that result is now in a valid format for vanilla
         // Otherwise this will error down the block loading chain
-        if (!resolved.All(x => x >= '0' && x <= '9' || x == ','))
+        if (!IsNumericTextureList(resolved))
             Log.Error("[OcbCustomTextures] Texture name(s) not resolved: {0}", resolved);
     }
 
     // Resolve list of named textures to list of numeric ids
+    private static bool IsNumericTextureList(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return false;
+        foreach (char ch in value)
+            if (!((ch >= '0' && ch <= '9') || ch == ',')) return false;
+        return true;
+    }
+
     private static string ResolveTextureIDs(string value)
     {
         // Check if we have something to reslove in the value
-        if (!value.All(x => x >= '0' && x <= '9' || x == ','))
+        if (!IsNumericTextureList(value))
         {
             // Check if we should resolve a list
             if (value.Contains(","))
@@ -124,11 +131,7 @@ public class OcbCustomTextures : IModApi
 
     // ####################################################################
     // Only assets loaded from Bundles/Disk can be "Unloaded".
-    // Unfortunately Unity will give an ugly error message if
-    // that contract is violated, which is the case for our
-    // runtime created extended textures. To catch these we
-    // add a "heuristic" patch, as I didn't find any other
-    // direct way to see if calling unload is legal or not.
+    // Runtime-created extended textures must instead be destroyed.
     // ####################################################################
 
     /// <summary>Retires generated extended textures instead of asking Unity's asset-unload path to unload runtime objects.</summary>
@@ -137,8 +140,10 @@ public class OcbCustomTextures : IModApi
     {
         static bool Prefix(ref Texture tex)
         {
-            if (tex == null) return true;
-            return !tex.name.StartsWith("extended_");
+            if (tex == null || !tex.name.StartsWith("extended_")) return true;
+            RetireTexture(tex);
+            tex = null;
+            return false;
         }
     }
 
@@ -148,29 +153,86 @@ public class OcbCustomTextures : IModApi
     // API signature to support our regular workflow.
     // ####################################################################
 
+    private static readonly HashSet<Texture> RetiredTextures
+        = new HashSet<Texture>();
+
+    private static void RetireTexture(Texture texture)
+    {
+        RetiredTextures.Add(texture);
+    }
+
+    /// <summary>Destroys generated textures only after atlas and material references are gone, unless cleanup forces release.</summary>
+    internal static void ReleaseRetiredTextures(bool force = false)
+    {
+        var expired = new List<Texture>();
+        foreach (Texture texture in RetiredTextures)
+        {
+            if (!force && IsTextureReferenced(texture)) continue;
+            ReleaseTexture(texture, null, false);
+            expired.Add(texture);
+        }
+        foreach (Texture texture in expired) RetiredTextures.Remove(texture);
+    }
+
+    private static bool IsTextureReferenced(Texture texture)
+    {
+        if (MeshDescription.meshes == null) return false;
+        foreach (MeshDescription mesh in MeshDescription.meshes)
+            if (mesh != null && IsTextureReferenced(mesh, texture)) return true;
+        return false;
+    }
+
+    private static bool IsTextureReferenced(MeshDescription mesh, Texture texture)
+    {
+        if (ReferenceEquals(mesh.TexDiffuse, texture) || ReferenceEquals(mesh.TexNormal, texture) ||
+            ReferenceEquals(mesh.TexSpecular, texture) || ReferenceEquals(mesh.textureAtlas?.diffuseTexture, texture) ||
+            ReferenceEquals(mesh.textureAtlas?.normalTexture, texture) ||
+            ReferenceEquals(mesh.textureAtlas?.specularTexture, texture)) return true;
+        if (MaterialReferencesTexture(mesh.material, texture) ||
+            MaterialReferencesTexture(mesh.materialDistant, texture) ||
+            MaterialReferencesTexture(mesh.prefabTerrainMaterialDistant, texture)) return true;
+        return MaterialsReferenceTexture(mesh.materials, texture) ||
+            MaterialsReferenceTexture(mesh.prefabTerrainMaterials, texture);
+    }
+
+    private static bool MaterialsReferenceTexture(Material[] materials, Texture texture)
+    {
+        if (materials == null) return false;
+        foreach (Material material in materials)
+            if (MaterialReferencesTexture(material, texture)) return true;
+        return false;
+    }
+
+    private static bool MaterialReferencesTexture(Material material, Texture texture)
+    {
+        if (material == null) return false;
+        foreach (string property in material.GetTexturePropertyNames())
+            if (ReferenceEquals(material.GetTexture(property), texture)) return true;
+        return false;
+    }
+
     internal static void ReleaseTexture(Texture org, Texture cpy, bool addressable = true)
     {
         if (org == cpy) return;
         if (org == null) return;
+        if (org.name.StartsWith("extended_"))
+        {
+            UnityEngine.Object.Destroy(org);
+            return;
+        }
         if (addressable)
         {
-            if (!org.name.StartsWith("extended_"))
-            {
-                #if DEBUG
-                Log.Out("[OcbCustomTextures] Release: {0}", org);
-                #endif
-                LoadManager.ReleaseAddressable(org);
-            }
+            #if DEBUG
+            Log.Out("[OcbCustomTextures] Release: {0}", org);
+            #endif
+            LoadManager.ReleaseAddressable(org);
         }
         else
         {
-            if (!org.name.StartsWith("extended_"))
-            {
-                #if DEBUG
-                Log.Out("[OcbCustomTextures] Unload: {0}", org);
-                #endif
-                Resources.UnloadAsset(org);
-            }
+            #if DEBUG
+            Log.Out("[OcbCustomTextures] Unload: {0}", org);
+            #endif
+            Resources.UnloadAsset(org);
         }
     }
 

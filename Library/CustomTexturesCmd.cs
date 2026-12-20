@@ -22,7 +22,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
 
     public override string getDescription() => "Custom Textures";
 
-    public override string getHelp() => "Custom Textures\n  ct dump <mesh|stop>\n  ct shader [status|on|off|toggle|reload|load <bundle?asset>]\n";
+    public override string getHelp() => "Custom Textures\n  ct dump <mesh|stop>\n  ct shader [status|on|off|toggle|reload|load <bundle?asset>]\n  ct load shader [bundle?asset]\n  ct load texture <id> [unload|<albedo|normal|specular> <png>]\n";
 
     // ####################################################################
     // ####################################################################
@@ -388,6 +388,11 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
     public override void Execute(List<string> _params, CommandSenderInfo _senderInfo)
     {
 
+        if (_params.Count > 0 && _params[0] == "load")
+        {
+            CustomTexturesReload.Execute(_params);
+            return;
+        }
         if (_params.Count == 1 && _params[0] == "test")
         {
 

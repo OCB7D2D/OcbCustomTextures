@@ -1,0 +1,467 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using HarmonyLib;
+using UnityEngine;
+using UnityEngine.Experimental.Rendering;
+using UnityEngine.Rendering;
+
+/// <summary>
+/// Reloads shader and texture sources for complete paint mosaics. Atlas updates
+/// snapshot their original slices and metadata so failed replacements can roll
+/// back without leaving previews, ranges, or smoothing state out of sync.
+/// </summary>
+internal static class CustomTexturesReload
+{
+    // ####################################################################
+    // Dispatch reload commands and manage shader state
+    // ####################################################################
+
+    /// <summary>Describes contiguous atlas slices arranged as a row-major tile grid.</summary>
+    private sealed class Mosaic
+    {
+        internal int First;
+        internal int Width;
+        internal int Height;
+        internal int Count => Width * Height;
+    }
+
+    /// <summary>Describes one validated source-to-bank copy queued for a mosaic update.</summary>
+    private sealed class TextureCopy
+    {
+        internal Texture2DArray Destination;
+        internal int Slice;
+        internal Texture Source;
+        internal int SourceSlice;
+    }
+
+    private sealed class MosaicSnapshot : IDisposable
+    {
+        private readonly Mosaic mosaic;
+        private readonly Texture2DArray[] arrays;
+        private readonly Texture2DArray[] copies = new Texture2DArray[3];
+
+        internal MosaicSnapshot(TextureAtlas atlas, Mosaic mosaic)
+        {
+            this.mosaic = mosaic;
+            arrays = new[] { GetArray(atlas.diffuseTexture, mosaic),
+                GetArray(atlas.normalTexture, mosaic), GetArray(atlas.specularTexture, mosaic) };
+            try
+            {
+                using (new OcbTextureUtils.ResetQualitySettings())
+                    for (int channel = 0; channel < arrays.Length; channel++)
+                    {
+                        Texture2DArray source = arrays[channel];
+                        var copy = new Texture2DArray(source.width, source.height, mosaic.Count,
+                            source.graphicsFormat, TextureCreationFlags.MipChain, source.mipmapCount);
+                        copies[channel] = copy;
+                        copy.Apply(false, true);
+                        for (int slice = 0; slice < mosaic.Count; slice++)
+                            for (int mip = 0; mip < source.mipmapCount; mip++)
+                                Graphics.CopyTexture(source, mosaic.First + slice, mip, copy, slice, mip);
+                    }
+            }
+            catch { Dispose(); throw; }
+        }
+
+        internal void Restore()
+        {
+            using (new OcbTextureUtils.ResetQualitySettings())
+                for (int channel = 0; channel < arrays.Length; channel++)
+                    for (int slice = 0; slice < mosaic.Count; slice++)
+                        for (int mip = 0; mip < arrays[channel].mipmapCount; mip++)
+                            Graphics.CopyTexture(copies[channel], slice, mip, arrays[channel], mosaic.First + slice, mip);
+        }
+
+        public void Dispose()
+        {
+            foreach (Texture2DArray copy in copies)
+                if (copy != null) UnityEngine.Object.Destroy(copy);
+        }
+    }
+
+    private static void RunMosaicTransaction(TextureAtlas atlas, IEnumerable<Mosaic> mosaics, Action update)
+    {
+        var snapshots = new List<MosaicSnapshot>();
+        try
+        {
+            foreach (Mosaic mosaic in mosaics) snapshots.Add(new MosaicSnapshot(atlas, mosaic));
+            CustomTexturesCmd.NotifyAtlasChanged("opaque");
+            try { update(); }
+            catch (Exception error)
+            {
+                var failures = new List<Exception>();
+                for (int i = snapshots.Count - 1; i >= 0; i--)
+                    try { snapshots[i].Restore(); }
+                    catch (Exception restoreError) { failures.Add(restoreError); }
+                if (failures.Count != 0)
+                {
+                    failures.Insert(0, error);
+                    throw new InvalidOperationException("Mosaic update failed: " + error.Message +
+                        "; restoring its previous state also failed: " + failures[1].Message,
+                        new AggregateException(failures));
+                }
+                throw;
+            }
+        }
+        finally
+        {
+            foreach (MosaicSnapshot snapshot in snapshots) snapshot.Dispose();
+        }
+    }
+
+    /// <summary>Dispatches a custom texture or shader reload command.</summary>
+    /// <param name="args">Command tokens, including the command name and arguments.</param>
+    internal static void Execute(List<string> args)
+    {
+        if (args.Count >= 2 && args[1] == "shader" && args.Count <= 3)
+        {
+            ExecuteShader(args.Count == 3 ? args[2] : null);
+            return;
+        }
+        if (args.Count >= 3 && args[1] == "texture")
+        {
+            if (!int.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out int id))
+            {
+                Log.Error("[OcbCustomTextures] Invalid block paint texture ID: {0}", args[2]);
+                return;
+            }
+            try
+            {
+                if (args.Count == 3) ReloadSources(id, false);
+                else if (args.Count == 4 && args[3] == "unload") ReloadSources(id, true);
+                else if (args.Count == 5) LoadPng(id, args[3], args[4]);
+                else Log.Warning("Usage: ct load texture <id> [unload|<albedo|normal|specular> <png>]");
+            }
+            catch (Exception ex) when (IsExpectedError(ex))
+            {
+                Log.Error("[OcbCustomTextures] Texture load failed: {0}", ex.Message);
+            }
+            return;
+        }
+        Log.Warning("Usage: ct load shader [bundle?asset] | ct load texture <id> [unload|<albedo|normal|specular> <png>]");
+    }
+
+    /// <summary>Reloads the paint shader and optionally selects a bundle asset.</summary>
+    /// <param name="value">Optional bundle-and-asset identifier, or
+    /// <see langword="null"/> to reload the current selection.</param>
+    internal static void ExecuteShader(string value)
+    {
+        PaintShader.ReloadState previous = PaintShader.CaptureReload();
+        try
+        {
+            DataLoader.DataPathIdentifier path = default;
+            if (value != null)
+            {
+                path = DataLoader.ParseDataPathIdentifier(value);
+                if (!path.IsBundle || string.IsNullOrWhiteSpace(path.BundlePath) ||
+                    string.IsNullOrWhiteSpace(path.AssetName))
+                    throw new ArgumentException("Invalid block paint shader bundle or asset path: " + value);
+            }
+            if (!string.IsNullOrEmpty(PaintShader.LoadedBundle))
+                ReleaseBundles(new[] { PaintShader.LoadedBundle });
+            PaintShader.PrepareReload();
+            if (value != null) PaintShader.SelectShader(path);
+            if (!PaintShader.IsEnabled)
+            {
+                Log.Out("[OcbCustomTextures] Block paint shader bundle unloaded; shader remains disabled");
+                return;
+            }
+            if (!PaintShader.ApplyReload(out bool ready))
+            {
+                PaintShader.RestoreReload(previous);
+                return;
+            }
+            Log.Out("[OcbCustomTextures] Block paint shader reload {0}",
+                ready ? "completed" : "deferred until the block paint material loads");
+        }
+        catch (Exception ex) when (IsExpectedError(ex))
+        {
+            PaintShader.RestoreReload(previous);
+            Log.Error("[OcbCustomTextures] Shader load failed: {0}", ex.Message);
+        }
+    }
+
+    private static bool IsExpectedError(Exception ex)
+        => ex is ArgumentException || ex is InvalidOperationException ||
+            ex is NotSupportedException || ex is IOException ||
+            ex is UnauthorizedAccessException || ex is FormatException || ex is OverflowException;
+
+    private static void ReleaseBundles(IEnumerable<string> paths)
+    {
+        FieldInfo cacheField = AccessTools.Field(typeof(AssetBundleManager), "dictAssetBundleRefs");
+        if (cacheField == null || !(cacheField.GetValue(AssetBundleManager.Instance) is IDictionary cache))
+            throw new InvalidOperationException("Cannot access the game asset bundle cache.");
+
+        var loaded = new List<KeyValuePair<string, AssetBundle>>();
+        foreach (string path in paths)
+        {
+            // The game keys its bundle cache by path followed by version 1.
+            string key = path + "1";
+            if (!cache.Contains(key)) continue;
+            object entry = cache[key];
+            FieldInfo bundleField = entry == null ? null : AccessTools.Field(entry.GetType(), "assetBundle");
+            AssetBundle bundle = bundleField?.GetValue(entry) as AssetBundle;
+            if (bundle == null)
+                throw new InvalidOperationException("Cannot access loaded asset bundle: " + path);
+            loaded.Add(new KeyValuePair<string, AssetBundle>(key, bundle));
+        }
+        foreach (var pair in loaded)
+        {
+            pair.Value.Unload(false);
+            cache.Remove(pair.Key);
+        }
+        Log.Out("[OcbCustomTextures] Released {0} cached bundle(s) without destroying loaded assets.", loaded.Count);
+    }
+
+    // ####################################################################
+    // Find the atlas mosaic associated with a paint ID
+    // ####################################################################
+
+    private static MeshDescription GetReadyMesh()
+    {
+        if (GameManager.IsDedicatedServer || GameManager.Instance == null ||
+            GameManager.Instance.World == null || !PaintTextures.Ready)
+            throw new InvalidOperationException("Block paint textures are not ready in an active client world.");
+        MeshDescription mesh = CustomTexturesCmd.GetMesh("opaque");
+        if (mesh == null) throw new InvalidOperationException("Block paint texture atlas is unavailable.");
+        return mesh;
+    }
+
+    /// <summary>Finds the contiguous atlas mosaic containing a mapped paint slice.</summary>
+    /// <param name="mesh">The ready opaque mesh with its texture atlas.</param>
+    /// <param name="id">The block paint texture ID.</param>
+    /// <returns>The mosaic layout containing the paint ID's atlas slice.</returns>
+    /// <exception cref="ArgumentException">The ID is not mapped to a texture.</exception>
+    /// <exception cref="InvalidOperationException">The mapped slice is outside the atlas.</exception>
+    private static Mosaic GetMosaic(MeshDescription mesh, int id)
+    {
+        UVRectTiling[] mapping = mesh.textureAtlas.uvMapping;
+        if (!(mesh.textureAtlas.diffuseTexture is Texture2DArray albedo) || mapping == null ||
+            id < 0 || id >= mapping.Length || string.IsNullOrEmpty(mapping[id].textureName))
+            throw new ArgumentException("Block paint texture ID is not mapped: " + id);
+        int slice = mapping[id].index;
+        if (slice < 0 || slice >= albedo.depth)
+            throw new InvalidOperationException("Block paint texture ID has an invalid atlas slice: " + id);
+
+        var candidates = new List<Mosaic>();
+        foreach (UVRectTiling uv in mapping)
+        {
+            if (string.IsNullOrEmpty(uv.textureName)) continue;
+            int width = Mathf.RoundToInt(uv.uv.width), height = Mathf.RoundToInt(uv.uv.height);
+            if (width < 1 || height < 1 || Math.Abs(uv.uv.width - width) > 0.001f ||
+                Math.Abs(uv.uv.height - height) > 0.001f || (long)width * height > albedo.depth ||
+                uv.index < 0 || uv.index + (long)width * height > albedo.depth) continue;
+            if (width * height > 1)
+                candidates.Add(new Mosaic { First = uv.index, Width = width, Height = height });
+        }
+        candidates.Sort((a, b) => b.Count.CompareTo(a.Count));
+        var occupied = new bool[albedo.depth];
+        foreach (Mosaic candidate in candidates)
+        {
+            bool overlap = false;
+            for (int i = 0; i < candidate.Count; i++) overlap |= occupied[candidate.First + i];
+            if (overlap) continue;
+            for (int i = 0; i < candidate.Count; i++) occupied[candidate.First + i] = true;
+            if (slice >= candidate.First && slice < candidate.First + candidate.Count) return candidate;
+        }
+        return new Mosaic { First = slice, Width = 1, Height = 1 };
+    }
+
+    // ####################################################################
+    // Release and reload configured sources for a mosaic
+    // ####################################################################
+
+    /// <summary>Releases configured bundles and reloads the mosaic unless unload-only.</summary>
+    /// <param name="id">A block paint texture ID within the mosaic.</param>
+    /// <param name="unloadOnly">Whether to stop after releasing the bundles.</param>
+    private static void ReloadSources(int id, bool unloadOnly)
+    {
+        MeshDescription mesh = GetReadyMesh();
+        Mosaic mosaic = GetMosaic(mesh, id);
+        var configs = new List<TextureConfig>();
+        var bundles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (TextureConfig config in PaintTextures.ConfiguredTextures)
+        {
+            if (config.tiling.index >= mosaic.First + mosaic.Count ||
+                config.tiling.index + config.Length <= mosaic.First) continue;
+            configs.Add(config);
+            foreach (TextureAssetUrl source in new[] { config.Albedo, config.Normal, config.Specular })
+                if (source != null && source.Path.IsBundle && !string.IsNullOrEmpty(source.Path.BundlePath))
+                    bundles.Add(source.Path.BundlePath);
+        }
+        if (configs.Count == 0)
+            throw new InvalidOperationException("No custom block paint texture source is configured for ID " + id + ".");
+        ReleaseBundles(bundles);
+        if (unloadOnly)
+        {
+            Log.Out("[OcbCustomTextures] Replace the released bundles, then run ct load texture {0}.", id);
+            return;
+        }
+        ReloadMosaic(mesh, mosaic, configs);
+        Log.Out("[OcbCustomTextures] Reloaded block paint texture ID {0} ({1} slices).", id, mosaic.Count);
+    }
+
+    private static Texture2DArray GetArray(Texture texture, Mosaic mosaic)
+    {
+        if (!(texture is Texture2DArray array) || mosaic.First + mosaic.Count > array.depth ||
+            array.width != array.height)
+            throw new InvalidOperationException("Block paint texture array is not ready for the selected mosaic.");
+        return array;
+    }
+
+    private static void ReloadMosaic(MeshDescription mesh, Mosaic mosaic, List<TextureConfig> configs)
+    {
+        Texture2DArray albedo = GetArray(mesh.textureAtlas.diffuseTexture, mosaic);
+        Texture2DArray normal = GetArray(mesh.textureAtlas.normalTexture, mosaic);
+        Texture2DArray specular = GetArray(mesh.textureAtlas.specularTexture, mosaic);
+        var copies = new List<TextureCopy>();
+        var temporary = new List<Texture>();
+        var commands = new CommandBuffer();
+        try
+        {
+            foreach (TextureConfig config in configs)
+                for (int i = 0; i < config.Length; i++)
+                {
+                    int slice = config.tiling.index + i;
+                    if (slice < mosaic.First || slice >= mosaic.First + mosaic.Count) continue;
+                    AddCopy(copies, temporary, albedo, slice, config.Albedo, i, "assets/defaultdiffuse.png");
+                    AddCopy(copies, temporary, normal, slice, config.Normal, i, "assets/defaultnormal.png");
+                    AddCopy(copies, temporary, specular, slice, config.Specular, i, "assets/defaultspecular.png");
+                }
+            using (new OcbTextureUtils.ResetQualitySettings())
+            {
+                foreach (TextureCopy copy in copies)
+                    OcbTextureUtils.PatchTexture(commands, copy.Destination, copy.Slice, copy.Source, copy.SourceSlice);
+                Graphics.ExecuteCommandBuffer(commands);
+            }
+        }
+        finally
+        {
+            commands.Release();
+            foreach (Texture texture in temporary) UnityEngine.Object.Destroy(texture);
+        }
+    }
+
+    private static void AddCopy(List<TextureCopy> copies, List<Texture> temporary,
+        Texture2DArray destination, int slice, TextureAssetUrl source, int index, string fallback)
+    {
+        Texture texture = source != null
+            ? OcbTextureUtils.LoadTexture(source.Path.BundlePath, source.Assets[index], out int sourceSlice)
+            : OcbTextureUtils.LoadTexture(OcbCustomTextures.CommonBundle, fallback, out sourceSlice);
+        if (texture != null && source != null && !source.Path.IsBundle) temporary.Add(texture);
+        int offset = Math.Min(2, GameOptionsManager.GetTextureQuality());
+        if (texture == null || offset < 0 || offset >= texture.mipmapCount ||
+            (texture is Texture2DArray array && (sourceSlice < 0 || sourceSlice >= array.depth)) ||
+            (!(texture is Texture2DArray) && (!(texture is Texture2D) || sourceSlice != 0)) ||
+            GraphicsFormatUtility.GetLinearFormat(texture.graphicsFormat) !=
+                GraphicsFormatUtility.GetLinearFormat(destination.graphicsFormat))
+            throw new InvalidOperationException("Invalid or incompatible source for block paint texture slice " + slice + ".");
+        for (int mip = 0; mip < destination.mipmapCount; mip++)
+        {
+            int sourceMip = Math.Min(offset + mip, texture.mipmapCount - 1);
+            if (Math.Max(1, texture.width >> sourceMip) != Math.Max(1, destination.width >> mip) ||
+                Math.Max(1, texture.height >> sourceMip) != Math.Max(1, destination.height >> mip))
+                throw new InvalidOperationException("Source dimensions do not match block paint texture slice " + slice + ".");
+        }
+        copies.Add(new TextureCopy { Destination = destination, Slice = slice, Source = texture, SourceSlice = sourceSlice });
+    }
+
+    // ####################################################################
+    // Import tiled PNG images into atlas slices
+    // ####################################################################
+
+    /// <summary>Loads a standalone PNG into the atlas mosaic for one texture channel.</summary>
+    /// <remarks>
+    /// The image must form a grid of square tiles matching the mosaic dimensions.
+    /// </remarks>
+    /// <param name="id">A block paint texture ID within the mosaic.</param>
+    /// <param name="type">The channel to replace: albedo, normal, or specular.</param>
+    /// <param name="filename">The path to the standalone PNG file.</param>
+    private static void LoadPng(int id, string type, string filename)
+    {
+        MeshDescription mesh = GetReadyMesh();
+        int channel;
+        switch (type.ToLowerInvariant())
+        {
+            case "diffuse": case "albedo": channel = 0; break;
+            case "normal": channel = 1; break;
+            case "specular": case "moer": channel = 2; break;
+            default: throw new ArgumentException("Texture channel must be albedo, normal or specular.");
+        }
+        string path = Path.GetFullPath(filename);
+        if (!string.Equals(Path.GetExtension(path), ".png", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Texture image must be a PNG file: " + path);
+        if (!File.Exists(path)) throw new FileNotFoundException("Texture PNG not found.", path);
+        Mosaic mosaic = GetMosaic(mesh, id);
+        Texture target = channel == 0 ? mesh.textureAtlas.diffuseTexture : channel == 1
+            ? mesh.textureAtlas.normalTexture : mesh.textureAtlas.specularTexture;
+        Texture2DArray array = GetArray(target, mosaic);
+        bool bc1 = array.format == TextureFormat.DXT1, bc3 = array.format == TextureFormat.DXT5;
+        if (!bc1 && !bc3 && array.format != TextureFormat.RGBA32 && array.format != TextureFormat.RGB24)
+            throw new NotSupportedException("Cannot encode a PNG for block paint texture format " + array.format + ".");
+        if (channel == 1 && (bc1 || array.format == TextureFormat.RGB24))
+            throw new NotSupportedException("Block paint normal textures require an alpha channel for the X component.");
+
+        bool linear = !GraphicsFormatUtility.IsSRGBFormat(array.graphicsFormat);
+        var asset = new TextureAssetUrl(path);
+        if (asset.Path.IsBundle) throw new ArgumentException("Texture image must be a standalone PNG file.");
+        asset.Assets = new[] { asset.Path.AssetName };
+        Texture2D image = null;
+        RenderTexture tile = null;
+        RenderTexture previous = RenderTexture.active;
+        var slices = new List<Texture2D>();
+        try
+        {
+            image = asset.LoadTexture2D(channel == 1);
+            if (image.width % mosaic.Width != 0 || image.height % mosaic.Height != 0 ||
+                image.width / mosaic.Width != image.height / mosaic.Height)
+                throw new ArgumentException(string.Format("Opaque PNG must contain a {0}x{1} grid of square tiles.", mosaic.Width, mosaic.Height));
+            GraphicsFormat format = linear ? GraphicsFormat.R8G8B8A8_UNorm : GraphicsFormat.R8G8B8A8_SRGB;
+            tile = RenderTexture.GetTemporary(array.width, array.height, 0, format);
+            using (new OcbTextureUtils.ResetQualitySettings())
+            {
+                for (int i = 0; i < mosaic.Count; i++)
+                {
+                    var scale = new Vector2(1f / mosaic.Width, 1f / mosaic.Height);
+                    var offset = new Vector2((i % mosaic.Width) * scale.x, (mosaic.Height - 1 - i / mosaic.Width) * scale.y);
+                    Graphics.Blit(image, tile, scale, offset);
+                    RenderTexture.active = tile;
+                    TextureFormat sourceFormat = bc1 || array.format == TextureFormat.RGB24 ? TextureFormat.RGB24 : TextureFormat.RGBA32;
+                    var slice = new Texture2D(array.width, array.height, sourceFormat, array.mipmapCount > 1, linear);
+                    slices.Add(slice);
+                    slice.ReadPixels(new Rect(0, 0, array.width, array.height), 0, 0, false);
+                    if (channel == 1)
+                    {
+                        Color[] pixels = slice.GetPixels();
+                        for (int p = 0; p < pixels.Length; p++) pixels[p] = new Color(1f, pixels[p].g, 1f, pixels[p].r);
+                        slice.SetPixels(pixels);
+                    }
+                    slice.Apply(true, false);
+                    if (bc1 || bc3) slice.Compress(true);
+                    if (slice.format != array.format || slice.graphicsFormat != array.graphicsFormat || slice.mipmapCount < array.mipmapCount)
+                        throw new NotSupportedException("PNG conversion did not produce block paint atlas format " + array.graphicsFormat + ".");
+                    slice.Apply(false, !array.isReadable);
+                }
+                RunMosaicTransaction(mesh.textureAtlas, new[] { mosaic }, () =>
+                {
+                    for (int i = 0; i < slices.Count; i++)
+                        for (int mip = 0; mip < array.mipmapCount; mip++)
+                            Graphics.CopyTexture(slices[i], 0, mip, array, mosaic.First + i, mip);
+                });
+            }
+        }
+        finally
+        {
+            RenderTexture.active = previous;
+            if (tile != null) RenderTexture.ReleaseTemporary(tile);
+            if (image != null) UnityEngine.Object.Destroy(image);
+            foreach (Texture2D slice in slices) UnityEngine.Object.Destroy(slice);
+        }
+        Log.Out("[OcbCustomTextures] Loaded {0} PNG for block paint texture ID {1}.",
+            channel == 0 ? "albedo" : type, id);
+    }
+}
