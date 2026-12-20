@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Globalization;
 using System.Xml.Linq;
 using HarmonyLib;
 using UnityEngine;
@@ -21,10 +22,13 @@ internal static class PaintShader
         public Material Material;
         public Shader OriginalShader;
         public Shader CustomShader;
+        public readonly Dictionary<string, float> OriginalFloats = new Dictionary<string, float>();
     }
 
     private static readonly List<MaterialState> MaterialStates
         = new List<MaterialState>();
+    private static readonly Dictionary<string, float> MaterialFloats
+        = new Dictionary<string, float>();
 
     private static DataLoader.DataPathIdentifier ShaderPath
         = DataLoader.ParseDataPathIdentifier(DefaultShaderPath);
@@ -43,6 +47,7 @@ internal static class PaintShader
     public static void ParseConfiguration(XElement root)
     {
         Enabled = true;
+        MaterialFloats.Clear();
         ShaderPath = DataLoader.ParseDataPathIdentifier(DefaultShaderPath);
         MetalShaderPath = DataLoader.ParseDataPathIdentifier(DefaultMetalShaderPath);
 
@@ -57,6 +62,15 @@ internal static class PaintShader
             }
             ShaderPath = GetPath(props, "Shader", ShaderPath);
             MetalShaderPath = GetPath(props, "MetalShader", MetalShaderPath);
+            foreach (var property in props.Values)
+            {
+                if (!property.Key.StartsWith("_", System.StringComparison.Ordinal)) continue;
+                if (!float.TryParse(property.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) ||
+                    float.IsNaN(value) || float.IsInfinity(value))
+                    Log.Error("[OcbCustomTextures] Invalid shader float {0}: {1}", property.Key, property.Value);
+                else
+                    MaterialFloats[property.Key] = value;
+            }
         }
     }
 
@@ -142,6 +156,7 @@ internal static class PaintShader
     {
         if (material == null) return;
         MaterialState state = GetMaterialState(material);
+        RestoreMaterialFloats(state);
         if (shader == null)
         {
             if (state.CustomShader != null && material.shader == state.CustomShader &&
@@ -158,6 +173,31 @@ internal static class PaintShader
         }
         state.CustomShader = shader;
         BindPaintTextureArrays(mesh, material);
+        foreach (var property in MaterialFloats)
+        {
+            int index = shader.FindPropertyIndex(property.Key);
+            if (index < 0)
+            {
+                Log.Warning("[OcbCustomTextures] Shader {0} has no property {1}", shader.name, property.Key);
+                continue;
+            }
+            ShaderPropertyType type = shader.GetPropertyType(index);
+            if (type != ShaderPropertyType.Float && type != ShaderPropertyType.Range)
+            {
+                Log.Error("[OcbCustomTextures] Shader property {0} on {1} is not a float or range.", property.Key, shader.name);
+                continue;
+            }
+            state.OriginalFloats[property.Key] = material.GetFloat(property.Key);
+            material.SetFloat(property.Key, property.Value);
+        }
+    }
+
+    private static void RestoreMaterialFloats(MaterialState state)
+    {
+        if (state.Material != null && state.CustomShader != null && state.Material.shader == state.CustomShader)
+            foreach (var property in state.OriginalFloats)
+                state.Material.SetFloat(property.Key, property.Value);
+        state.OriginalFloats.Clear();
     }
 
     private static void BindPaintTextureArrays(
@@ -336,9 +376,12 @@ internal static class PaintShader
     private static void RestoreAndClearMaterialStates()
     {
         foreach (MaterialState state in MaterialStates)
+        {
+            RestoreMaterialFloats(state);
             if (state.Material != null && state.CustomShader != null &&
                 state.Material.shader == state.CustomShader && state.OriginalShader != null)
                 state.Material.shader = state.OriginalShader;
+        }
         MaterialStates.Clear();
     }
 

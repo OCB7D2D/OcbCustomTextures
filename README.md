@@ -294,6 +294,24 @@ reload the configured shader or temporarily select another shader asset for the
 current graphics API. The existing `ct shader reload` and `ct shader load` commands
 remain available.
 
+Numeric shader properties can be configured globally on `opaque-texture-shader`:
+
+```xml
+<configs>
+	<append xpath="/worldglobal/opaque-texture-shader">
+		<property name="_Metallic" value="0.5"/>
+		<property name="_Glossiness" value="0.8"/>
+	</append>
+</configs>
+```
+
+Use the shader's exact underscore-prefixed property names and finite numbers with
+`.` as the decimal separator. Only float and range properties are supported; unknown
+or incompatible properties are logged. These settings apply to both near and distant
+block paint materials, not individual paints. Removing an override or disabling the custom
+shader restores the previous material values. Without overrides, existing values are
+unchanged.
+
 The shader casts shadows and matches the game's signed dominant-axis projection,
 reoriented normal maps, vertex sunlight occlusion, roughness conversion, and
 block damage overlays. It does not introduce additional blending between texture
@@ -328,6 +346,7 @@ world is reloaded.
 - Spread texture-atlas exports across frames to keep large dumps responsive.
 - Add commands to reload shader bundles and block-paint mosaics.
 - Persist block-paint mosaic texture overrides across atlas reloads.
+- Allow numeric block-paint shader properties to be configured in XML.
 
 ### Version 0.9.0
 
