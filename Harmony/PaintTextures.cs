@@ -130,6 +130,7 @@ public static class PaintTextures
     static void ParsePaintConfig(XElement root)
     {
         Ready = false;
+        PaintShader.InvalidateMosaicLookup();
         PaintMosaicOverrides.Reset();
         PaintUvMappings.Clear();
         paintMappingAtlas = null;
@@ -423,6 +424,7 @@ public static class PaintTextures
                 }
                 __instance.uvMapping[mapping.Key] = mapping.Value;
             }
+            PaintShader.InvalidateMosaicLookup();
         }
     }
 

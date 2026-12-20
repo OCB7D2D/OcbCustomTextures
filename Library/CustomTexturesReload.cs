@@ -267,6 +267,26 @@ internal static class CustomTexturesReload
         if (slice < 0 || slice >= PaintTextures.SliceCount)
             throw new ArgumentException("Block paint texture slice is out of range: " + slice);
 
+        foreach (Mosaic candidate in GetMosaics(mesh))
+        {
+            if (slice < candidate.First || slice >= candidate.First + candidate.Count) continue;
+            if (!byId && candidate.First != slice)
+                throw new ArgumentException("Block paint slice must identify the first slice of a mosaic: " + slice);
+            return candidate;
+        }
+        return new Mosaic { First = slice, Width = 1, Height = 1 };
+    }
+
+    /// <summary>Finds non-overlapping multi-tile layouts in the atlas UV mappings.</summary>
+    /// <param name="mesh">The mesh whose atlas mappings describe the tiles.</param>
+    /// <returns>Mosaics ordered by descending slice count.</returns>
+    internal static List<Mosaic> GetMosaics(MeshDescription mesh)
+    {
+        if (mesh == null || mesh.textureAtlas == null)
+            throw new InvalidOperationException("Block paint texture atlas is unavailable.");
+        UVRectTiling[] mapping = mesh.textureAtlas.uvMapping;
+        if (mapping == null)
+            throw new InvalidOperationException("Block paint UV mappings are unavailable.");
         var candidates = new List<Mosaic>();
         foreach (UVRectTiling uv in mapping)
         {
@@ -280,20 +300,16 @@ internal static class CustomTexturesReload
         }
         candidates.Sort((a, b) => b.Count.CompareTo(a.Count));
         var occupied = new bool[PaintTextures.SliceCount];
+        var mosaics = new List<Mosaic>();
         foreach (Mosaic candidate in candidates)
         {
             bool overlap = false;
             for (int i = 0; i < candidate.Count; i++) overlap |= occupied[candidate.First + i];
             if (overlap) continue;
             for (int i = 0; i < candidate.Count; i++) occupied[candidate.First + i] = true;
-            if (slice >= candidate.First && slice < candidate.First + candidate.Count)
-            {
-                if (!byId && candidate.First != slice)
-                    throw new ArgumentException("Block paint slice must identify the first slice of a mosaic: " + slice);
-                return candidate;
-            }
+            mosaics.Add(candidate);
         }
-        return new Mosaic { First = slice, Width = 1, Height = 1 };
+        return mosaics;
     }
 
     // ####################################################################

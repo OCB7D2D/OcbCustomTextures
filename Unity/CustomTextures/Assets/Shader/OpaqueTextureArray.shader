@@ -15,6 +15,8 @@ Shader "Ocb/Custom Textures/Opaque Standard"
 		[NoScaleOffset] _BumpMap3 ("Normal Texture Array 3", 2DArray) = "bump" {}
 		[NoScaleOffset] _MetallicGlossMap3 ("MOER Texture Array 3", 2DArray) = "black" {}
 		[HideInInspector] _OcbBankSize ("Block Paint Texture Bank Size", Float) = 1
+		[HideInInspector] [NoScaleOffset] _OcbMosaicLookup ("Mosaic Slice Lookup", 2D) = "black" {}
+		[HideInInspector] _OcbMosaicLookupSize ("Mosaic Lookup Width", Float) = 0
 		_MaskTex ("Damage Overlay", 2D) = "white" {}
 		[NoScaleOffset] _MaskBumpMapTex ("Damage Normal", 2D) = "bump" {}
 		_Color ("Color", Color) = (1, 1, 1, 1)
@@ -73,6 +75,12 @@ Shader "Ocb/Custom Textures/Opaque Standard"
 		half _Metallic;
 		half _Glossiness;
 		float _OcbBankSize;
+		sampler2D _OcbMosaicLookup;
+		float4 _OcbMosaicLookup_TexelSize;
+		float _OcbMosaicLookupSize;
+		float4 _MainTex_TexelSize;
+		float4 _BumpMap_TexelSize;
+		float4 _MetallicGlossMap_TexelSize;
 
 		#if defined(OCB_BANKS_2) || defined(OCB_BANKS_3) || defined(OCB_BANKS_4)
 		fixed4 OcbSampleAlbedo(float3 coord, float bank, float2 dx, float2 dy)
@@ -124,6 +132,194 @@ Shader "Ocb/Custom Textures/Opaque Standard"
 		}
 		#endif
 
+
+		// Surface analysis does not support the explicit array sampling operations below.
+		#if !defined(SHADER_TARGET_SURFACE_ANALYSIS)
+		float OcbWrap(float value, float period)
+		{
+			return value - floor(value / period) * period;
+		}
+
+		float4 OcbMosaicInfo(float slice)
+		{
+			float4 result = 0;
+			if (_OcbMosaicLookupSize >= 1.0 && _OcbMosaicLookup_TexelSize.y != 0.0)
+			{
+				float width = floor(_OcbMosaicLookupSize);
+				float height = floor(1.0 / abs(_OcbMosaicLookup_TexelSize.y) + 0.5);
+				if (slice >= 0.0 && slice < width * height)
+				{
+					float2 lookupUv = float2((OcbWrap(slice, width) + 0.5) / width,
+						(floor(slice / width) + 0.5) / height);
+					float4 info = floor(tex2Dlod(_OcbMosaicLookup, float4(lookupUv, 0, 0)) + 0.5);
+					if (info.x >= 0.0 && info.y >= 1.0 && info.z >= 1.0 &&
+						info.x + info.y * info.z <= width * height &&
+						slice >= info.x && slice < info.x + info.y * info.z)
+						result = info;
+				}
+			}
+			return result;
+		}
+
+		float OcbLod(float2 dx, float2 dy, float2 size)
+		{
+			float2 gx = dx * size, gy = dy * size;
+			float footprint = max(dot(gx, gx), dot(gy, gy));
+			return clamp(0.5 * log2(max(footprint, 1.0)), 0.0,
+				floor(log2(max(size.x, size.y))));
+		}
+
+		float OcbAnisoMinLod(float2 dx, float2 dy, float2 size)
+		{
+			float2 gx = dx * size, gy = dy * size;
+			float determinant = abs(gx.x * gy.y - gx.y * gy.x);
+			float upperMajor = sqrt(dot(gx, gx) + dot(gy, gy));
+			return log2(max(determinant / max(upperMajor, 0.000001), 1.0));
+		}
+
+		// Explicit levels make filtering cross slices rather than wrapping each slice.
+		fixed4 OcbLevelSample(float3 coord, float bank, float mip, int channel)
+		{
+			fixed4 result = 0;
+			if (channel == 0)
+			{
+				#if defined(OCB_BANKS_4)
+					if (bank >= 3.0) result = UNITY_SAMPLE_TEX2DARRAY_SAMPLER_LOD(_MainTex3, _MainTex, coord, mip);
+					else
+				#endif
+				#if defined(OCB_BANKS_3) || defined(OCB_BANKS_4)
+					if (bank >= 2.0) result = UNITY_SAMPLE_TEX2DARRAY_SAMPLER_LOD(_MainTex2, _MainTex, coord, mip);
+					else
+				#endif
+				#if defined(OCB_BANKS_2) || defined(OCB_BANKS_3) || defined(OCB_BANKS_4)
+					if (bank >= 1.0) result = UNITY_SAMPLE_TEX2DARRAY_SAMPLER_LOD(_MainTex1, _MainTex, coord, mip);
+					else
+				#endif
+				result = UNITY_SAMPLE_TEX2DARRAY_SAMPLER_LOD(_MainTex, _MainTex, coord, mip);
+			}
+			else if (channel == 1)
+			{
+				#if defined(OCB_BANKS_4)
+					if (bank >= 3.0) result = UNITY_SAMPLE_TEX2DARRAY_SAMPLER_LOD(_BumpMap3, _MainTex, coord, mip);
+					else
+				#endif
+				#if defined(OCB_BANKS_3) || defined(OCB_BANKS_4)
+					if (bank >= 2.0) result = UNITY_SAMPLE_TEX2DARRAY_SAMPLER_LOD(_BumpMap2, _MainTex, coord, mip);
+					else
+				#endif
+				#if defined(OCB_BANKS_2) || defined(OCB_BANKS_3) || defined(OCB_BANKS_4)
+					if (bank >= 1.0) result = UNITY_SAMPLE_TEX2DARRAY_SAMPLER_LOD(_BumpMap1, _MainTex, coord, mip);
+					else
+				#endif
+				result = UNITY_SAMPLE_TEX2DARRAY_SAMPLER_LOD(_BumpMap, _MainTex, coord, mip);
+			}
+			else
+			{
+				#if defined(OCB_BANKS_4)
+					if (bank >= 3.0) result = UNITY_SAMPLE_TEX2DARRAY_SAMPLER_LOD(_MetallicGlossMap3, _MainTex, coord, mip);
+					else
+				#endif
+				#if defined(OCB_BANKS_3) || defined(OCB_BANKS_4)
+					if (bank >= 2.0) result = UNITY_SAMPLE_TEX2DARRAY_SAMPLER_LOD(_MetallicGlossMap2, _MainTex, coord, mip);
+					else
+				#endif
+				#if defined(OCB_BANKS_2) || defined(OCB_BANKS_3) || defined(OCB_BANKS_4)
+					if (bank >= 1.0) result = UNITY_SAMPLE_TEX2DARRAY_SAMPLER_LOD(_MetallicGlossMap1, _MainTex, coord, mip);
+					else
+				#endif
+				result = UNITY_SAMPLE_TEX2DARRAY_SAMPLER_LOD(_MetallicGlossMap, _MainTex, coord, mip);
+			}
+			return result;
+		}
+
+		fixed4 OcbGradSample(float3 coord, float bank, float2 dx, float2 dy, int channel)
+		{
+			fixed4 result = 0;
+			#if defined(OCB_BANKS_2) || defined(OCB_BANKS_3) || defined(OCB_BANKS_4)
+				if (channel == 0) result = OcbSampleAlbedo(coord, bank, dx, dy);
+				else if (channel == 1) result = OcbSampleNormal(coord, bank, dx, dy);
+				else result = OcbSampleMoer(coord, bank, dx, dy);
+			#else
+				if (channel == 0) result = _MainTex.SampleGrad(OCB_ARRAY_SAMPLER(_MainTex), coord, dx, dy);
+				else if (channel == 1) result = _BumpMap.SampleGrad(OCB_ARRAY_SAMPLER(_BumpMap), coord, dx, dy);
+				else result = _MetallicGlossMap.SampleGrad(OCB_ARRAY_SAMPLER(_MetallicGlossMap), coord, dx, dy);
+			#endif
+			return result;
+		}
+
+		fixed4 OcbMosaicTexel(float2 pixel, float2 size, float mip, float4 info, float slice, int channel, float rowDirection, float columnDirection)
+		{
+			float2 tile = floor(pixel / size);
+			float offset = slice - info.x;
+			float column = OcbWrap(OcbWrap(offset, info.y) + columnDirection * tile.x, info.y);
+			// Local UVs advance rows with v; global projection advances them against v.
+			float row = OcbWrap(floor(offset / info.y) + rowDirection * tile.y, info.z);
+			float sampleSlice = info.x + row * info.y + column;
+			float bank = floor(sampleSlice / _OcbBankSize);
+			float localSlice = sampleSlice - bank * _OcbBankSize;
+			float2 localPixel = pixel - tile * size;
+			return OcbLevelSample(float3((localPixel + 0.5) / size, localSlice), bank, mip, channel);
+		}
+
+		fixed4 OcbMosaicLevel(float2 uv, float2 baseSize, float mip, float4 info, float slice, int channel, float rowDirection, float columnDirection)
+		{
+			float2 size = max(floor(baseSize / exp2(mip)), 1.0);
+			float2 pixel = uv * size - 0.5;
+			float2 origin = floor(pixel), weight = frac(pixel);
+			fixed4 bottom = lerp(OcbMosaicTexel(origin, size, mip, info, slice, channel, rowDirection, columnDirection),
+				OcbMosaicTexel(origin + float2(1, 0), size, mip, info, slice, channel, rowDirection, columnDirection), weight.x);
+			fixed4 top = lerp(OcbMosaicTexel(origin + float2(0, 1), size, mip, info, slice, channel, rowDirection, columnDirection),
+				OcbMosaicTexel(origin + float2(1, 1), size, mip, info, slice, channel, rowDirection, columnDirection), weight.x);
+			return lerp(bottom, top, weight.y);
+		}
+
+		fixed4 OcbMosaicSample(float2 uv, float2 dx, float2 dy, float2 size,
+			float4 info, float slice, int channel, float mipFloor, float rowDirection, float columnDirection)
+		{
+			size = max(size, 1.0);
+			float maxMip = floor(log2(max(size.x, size.y)));
+			float gradientLod = OcbLod(dx, dy, size);
+			float lod = min(max(gradientLod, mipFloor), maxMip);
+			float2 localUv = frac(uv);
+			// Include the coarser trilinear level and the anisotropic footprint.
+			float2 mipSize = max(floor(size / exp2(ceil(lod))), 1.0);
+			float2 radius = 0.5 / mipSize + 0.5 * (abs(dx) + abs(dy));
+			fixed4 result = 0;
+			if (all(localUv > radius) && all(localUv < 1.0 - radius))
+			{
+				float2 tile = floor(uv);
+				float offset = slice - info.x;
+				float column = OcbWrap(OcbWrap(offset, info.y) + columnDirection * tile.x, info.y);
+				float row = OcbWrap(floor(offset / info.y) + rowDirection * tile.y, info.z);
+				float sampleSlice = info.x + row * info.y + column;
+				float bank = floor(sampleSlice / _OcbBankSize);
+				float3 coord = float3(localUv, sampleSlice - bank * _OcbBankSize);
+				if (channel == 1 && mipFloor > 0.0 && mipFloor > OcbAnisoMinLod(dx, dy, size))
+					result = OcbLevelSample(coord, bank, lod, channel);
+				else result = OcbGradSample(coord, bank, dx, dy, channel);
+			}
+			else
+			{
+				float lower = floor(lod), upper = min(lower + 1.0, maxMip);
+				result = OcbMosaicLevel(uv, size, lower, info, slice, channel, rowDirection, columnDirection);
+				if (upper != lower && lod != lower)
+					result = lerp(result, OcbMosaicLevel(uv, size, upper, info, slice, channel, rowDirection, columnDirection), frac(lod));
+			}
+			return result;
+		}
+
+		void OcbApplyMosaic(float2 uv, float2 dx, float2 dy, float slice, float4 info, float rowDirection, float columnDirection,
+			inout fixed4 albedo, inout float3 normal, inout fixed4 moer)
+		{
+			if (info.y * info.z > 1.0 && _OcbBankSize > 0.0)
+			{
+				albedo = OcbMosaicSample(uv, dx, dy, _MainTex_TexelSize.zw, info, slice, 0, 0, rowDirection, columnDirection);
+				normal = UnpackNormal(OcbMosaicSample(uv, dx, dy, _BumpMap_TexelSize.zw, info, slice, 1, 0, rowDirection, columnDirection));
+				moer = OcbMosaicSample(uv, dx, dy, _MetallicGlossMap_TexelSize.zw, info, slice, 2, 0, rowDirection, columnDirection);
+			}
+		}
+		#endif
+
 		struct OcbAppData
 		{
 			float4 vertex : POSITION;
@@ -166,6 +362,21 @@ Shader "Ocb/Custom Textures/Opaque Standard"
 
 		void surf(Input IN, inout SurfaceOutputStandard o)
 		{
+			#if !defined(SHADER_TARGET_SURFACE_ANALYSIS)
+				float mosaicSlice = round(IN.color.g);
+				float4 mosaicInfo = OcbMosaicInfo(mosaicSlice);
+				float2 mosaicDx = ddx(IN.uv_MainTex), mosaicDy = ddy(IN.uv_MainTex);
+				float2 mosaicScale = float2(IN.uv_MainTex.x == 0.0 ? 1.0 : IN.uv_MainTex.x,
+					IN.uv_MainTex.y == 0.0 ? 1.0 : IN.uv_MainTex.y);
+				float3 mosaicSign = float3(IN.geometricNormal.x < 0 ? -1 : 1,
+					IN.geometricNormal.y < 0 ? -1 : 1, IN.geometricNormal.z < 0 ? -1 : 1);
+				float2 mosaicX = IN.worldPos.zy / mosaicScale * float2(mosaicSign.x, 1);
+				float2 mosaicY = IN.worldPos.xz / mosaicScale * float2(mosaicSign.y, 1);
+				float2 mosaicZ = IN.worldPos.xy / mosaicScale * float2(-mosaicSign.z, 1);
+				float2 mosaicXDx = ddx(mosaicX), mosaicXDy = ddy(mosaicX);
+				float2 mosaicYDx = ddx(mosaicY), mosaicYDy = ddy(mosaicY);
+				float2 mosaicZDx = ddx(mosaicZ), mosaicZDy = ddy(mosaicZ);
+			#endif
 			#if defined(OCB_BANKS_2) || defined(OCB_BANKS_3) || defined(OCB_BANKS_4)
 				float virtualIndex = round(IN.color.g);
 				float bank = floor(virtualIndex / _OcbBankSize);
@@ -190,6 +401,10 @@ Shader "Ocb/Custom Textures/Opaque Standard"
 				fixed4 albedo = UNITY_SAMPLE_TEX2DARRAY(_MainTex, sampleCoord);
 				float3 normal = UnpackNormal(OCB_SAMPLE_BASE(_BumpMap, sampleCoord));
 				fixed4 moer = OCB_SAMPLE_BASE(_MetallicGlossMap, sampleCoord);
+			#endif
+			#if !defined(SHADER_TARGET_SURFACE_ANALYSIS)
+				if (IN.color.a < 0.5)
+					OcbApplyMosaic(IN.uv_MainTex, mosaicDx, mosaicDy, mosaicSlice, mosaicInfo, 1.0, 1.0, albedo, normal, moer);
 			#endif
 			fixed4 damage = tex2D(_MaskTex, IN.uv2_MaskTex);
 			float3 damageNormal = UnpackNormal(tex2D(_MaskBumpMapTex, IN.uv2_MaskTex));
@@ -218,9 +433,14 @@ Shader "Ocb/Custom Textures/Opaque Standard"
 					float3 normalY = UnpackNormal(OcbSampleNormal(coordY, bank, coordYDx, coordYDy));
 					float3 normalZ = UnpackNormal(OcbSampleNormal(coordZ, bank, coordZDx, coordZDy));
 				#else
-					float3 coordX = float3(IN.worldPos.zy / IN.uv_MainTex * float2(axisSign.x, 1), IN.color.g);
-					float3 coordY = float3(IN.worldPos.xz / IN.uv_MainTex * float2(axisSign.y, 1), IN.color.g);
-					float3 coordZ = float3(IN.worldPos.xy / IN.uv_MainTex * float2(-axisSign.z, 1), IN.color.g);
+					float2 singleProjectionScale = IN.uv_MainTex;
+					#if !defined(SHADER_TARGET_SURFACE_ANALYSIS)
+						if (mosaicInfo.y * mosaicInfo.z > 1.0)
+							singleProjectionScale = mosaicScale;
+					#endif
+					float3 coordX = float3(IN.worldPos.zy / singleProjectionScale * float2(axisSign.x, 1), IN.color.g);
+					float3 coordY = float3(IN.worldPos.xz / singleProjectionScale * float2(axisSign.y, 1), IN.color.g);
+					float3 coordZ = float3(IN.worldPos.xy / singleProjectionScale * float2(-axisSign.z, 1), IN.color.g);
 
 					albedo = UNITY_SAMPLE_TEX2DARRAY(_MainTex, coordX) * weights.x
 						+ UNITY_SAMPLE_TEX2DARRAY(_MainTex, coordY) * weights.y
@@ -232,6 +452,20 @@ Shader "Ocb/Custom Textures/Opaque Standard"
 					float3 normalX = UnpackNormal(OCB_SAMPLE_BASE(_BumpMap, coordX));
 					float3 normalY = UnpackNormal(OCB_SAMPLE_BASE(_BumpMap, coordY));
 					float3 normalZ = UnpackNormal(OCB_SAMPLE_BASE(_BumpMap, coordZ));
+				#endif
+				#if !defined(SHADER_TARGET_SURFACE_ANALYSIS)
+					float2 selectedUv = weights.x > 0.5 ? mosaicX : weights.y > 0.5 ? mosaicY : mosaicZ;
+					float2 selectedDx = weights.x > 0.5 ? mosaicXDx : weights.y > 0.5 ? mosaicYDx : mosaicZDx;
+					float2 selectedDy = weights.x > 0.5 ? mosaicXDy : weights.y > 0.5 ? mosaicYDy : mosaicZDy;
+					float3 selectedNormal = weights.x > 0.5 ? normalX : weights.y > 0.5 ? normalY : normalZ;
+					// The mesh has already selected the world-space mosaic tile.
+					float2 mosaicProjectionUv = mosaicInfo.y * mosaicInfo.z > 1.0 ? frac(selectedUv) : selectedUv;
+					// Y-negative projection reverses sampled U but not the mesh's column selection.
+					float columnDirection = weights.y > 0.5 ? axisSign.y : 1.0;
+					OcbApplyMosaic(mosaicProjectionUv, selectedDx, selectedDy, mosaicSlice, mosaicInfo, -1.0, columnDirection, albedo, selectedNormal, moer);
+					if (weights.x > 0.5) normalX = selectedNormal;
+					else if (weights.y > 0.5) normalY = selectedNormal;
+					else normalZ = selectedNormal;
 				#endif
 				normalX.x *= axisSign.x;
 				normalY.x *= axisSign.y;

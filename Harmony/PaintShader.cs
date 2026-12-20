@@ -38,6 +38,9 @@ internal static class PaintShader
     private static string LoadedBundlePath;
     private static string LoadedAssetName;
     private static bool Enabled = true;
+    private static Texture2D MosaicLookup;
+    private static UVRectTiling[] MosaicMapping;
+    private static int MosaicSliceCount;
 
     internal static bool IsActiveShader(string name)
         => Enabled && LoadedShader != null && LoadedShader.name == name;
@@ -68,9 +71,9 @@ internal static class PaintShader
             foreach (var property in props.Values)
             {
                 if (!property.Key.StartsWith("_", System.StringComparison.Ordinal)) continue;
-                if (property.Key == "_OcbBankSize")
+                if (property.Key == "_OcbBankSize" || property.Key == "_OcbMosaicLookupSize")
                 {
-                    Log.Error("[OcbCustomTextures] Shader property _OcbBankSize is managed by the texture bank allocator.");
+                    Log.Error("[OcbCustomTextures] Shader property {0} is managed by the block paint texture atlas.", property.Key);
                     continue;
                 }
                 if (!float.TryParse(property.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) ||
@@ -226,6 +229,49 @@ internal static class PaintShader
         state.OriginalFloats.Clear();
     }
 
+    internal static void InvalidateMosaicLookup() => MosaicMapping = null;
+
+    private static Texture2D GetMosaicLookup(MeshDescription mesh)
+    {
+        UVRectTiling[] mapping = mesh.textureAtlas.uvMapping;
+        int count = PaintTextures.SliceCount;
+        if (MosaicLookup != null && ReferenceEquals(MosaicMapping, mapping) && MosaicSliceCount == count)
+            return MosaicLookup;
+        if (mapping == null || count <= 0 || SystemInfo.maxTextureSize <= 0 ||
+            !SystemInfo.SupportsTextureFormat(TextureFormat.RGBAFloat))
+            throw new System.InvalidOperationException("Cannot create the block paint mosaic lookup texture.");
+
+        int width = System.Math.Min(count, SystemInfo.maxTextureSize);
+        int height = (count + width - 1) / width;
+        if (height > SystemInfo.maxTextureSize)
+            throw new System.InvalidOperationException("Block paint mosaic lookup exceeds the maximum texture size.");
+        var pixels = new Color[width * height];
+        for (int i = 0; i < count; i++) pixels[i] = new Color(i, 1, 1, 0);
+        foreach (CustomTexturesReload.Mosaic mosaic in CustomTexturesReload.GetMosaics(mesh))
+            for (int i = 0; i < mosaic.Count; i++)
+                pixels[mosaic.First + i] = new Color(mosaic.First, mosaic.Width, mosaic.Height, 0);
+
+        var lookup = new Texture2D(width, height, TextureFormat.RGBAFloat, false, true);
+        try
+        {
+            lookup.name = "ocb_paint_mosaics";
+            lookup.filterMode = FilterMode.Point;
+            lookup.wrapMode = TextureWrapMode.Clamp;
+            lookup.SetPixels(pixels);
+            lookup.Apply(false, true);
+        }
+        catch
+        {
+            UnityEngine.Object.Destroy(lookup);
+            throw;
+        }
+        if (MosaicLookup != null) UnityEngine.Object.Destroy(MosaicLookup);
+        MosaicLookup = lookup;
+        MosaicMapping = mapping;
+        MosaicSliceCount = count;
+        return lookup;
+    }
+
     private static void BindPaintTextureArrays(
         MeshDescription mesh, Material material)
     {
@@ -233,12 +279,19 @@ internal static class PaintShader
         material.SetTexture("_MainTex", mesh.textureAtlas.diffuseTexture);
         material.SetTexture("_BumpMap", mesh.textureAtlas.normalTexture);
         material.SetTexture("_MetallicGlossMap", mesh.textureAtlas.specularTexture);
+        if (material.HasProperty("_OcbMosaicLookupSize"))
+        {
+            Texture2D lookup = PaintTextures.Ready ? GetMosaicLookup(mesh) : null;
+            material.SetFloat("_OcbMosaicLookupSize", lookup != null ? lookup.width : 0);
+            if (lookup != null) material.SetTexture("_OcbMosaicLookup", lookup);
+        }
         int count = PaintTextures.BankCount;
+        if (material.HasProperty("_OcbBankSize"))
+            material.SetFloat("_OcbBankSize", PaintTextures.BankSize > 0 ? PaintTextures.BankSize : 1);
         for (int i = 2; i <= 4; i++)
             material.DisableKeyword("OCB_BANKS_" + i);
         if (count > 1)
         {
-            material.SetFloat("_OcbBankSize", PaintTextures.BankSize);
             string[] names = { "_MainTex", "_BumpMap", "_MetallicGlossMap" };
             Texture[] first = { mesh.textureAtlas.diffuseTexture, mesh.textureAtlas.normalTexture, mesh.textureAtlas.specularTexture };
             for (int channel = 0; channel < names.Length; channel++)
@@ -432,6 +485,10 @@ internal static class PaintShader
                 state.Material.shader = state.OriginalShader;
         }
         MaterialStates.Clear();
+        if (MosaicLookup != null) UnityEngine.Object.Destroy(MosaicLookup);
+        MosaicLookup = null;
+        MosaicMapping = null;
+        MosaicSliceCount = 0;
     }
 
     /// <summary>Loads world shader and mosaic settings before paint-atlas initialization, then applies them when assets are ready.</summary>

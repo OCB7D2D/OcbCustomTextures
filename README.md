@@ -323,10 +323,10 @@ block paint materials, not individual paints. Removing an override or disabling 
 shader restores the previous material values. Without overrides, existing values are
 unchanged.
 
-The shader casts shadows and matches the game's signed dominant-axis projection,
-reoriented normal maps, vertex sunlight occlusion, roughness conversion, and
-block damage overlays. It does not introduce additional blending between texture
-projections.
+The custom shader preserves the game's block damage, lighting, and texture
+projection behavior. Paint mosaics also filter across tile boundaries instead
+of wrapping each tile independently.
+
 
 ## Block paint texture reloads
 
@@ -359,6 +359,7 @@ world is reloaded.
 - Persist block-paint mosaic texture overrides across atlas reloads.
 - Allow numeric block-paint shader properties to be configured in XML.
 - Support multiple block-paint texture banks (support up to 4096 slices).
+- Improve filtering across block-paint mosaic boundaries.
 
 ### Version 0.9.0
 
