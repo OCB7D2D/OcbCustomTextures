@@ -348,8 +348,10 @@ internal static class PaintShader
     {
         private static void Prefix(XmlFile _xmlFile)
         {
-            ParseConfiguration(_xmlFile != null && _xmlFile.XmlDoc != null
-                ? _xmlFile.XmlDoc.Root : null);
+            XElement root = _xmlFile != null && _xmlFile.XmlDoc != null
+                ? _xmlFile.XmlDoc.Root : null;
+            ParseConfiguration(root);
+            PaintMosaicOverrides.Configure(root);
         }
 
         private static void Postfix() => ApplyIfReady();

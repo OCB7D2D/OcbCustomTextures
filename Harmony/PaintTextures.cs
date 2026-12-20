@@ -27,6 +27,9 @@ public static class PaintTextures
 
     internal static IEnumerable<TextureConfig> ConfiguredTextures => PaintConfigs.Values;
     internal static bool Ready { get; private set; }
+    static readonly Dictionary<int, UVRectTiling> PaintUvMappings
+        = new Dictionary<int, UVRectTiling>();
+    static TextureAtlasBlocks paintMappingAtlas;
 
     // Need to count this seperately, as we may add multiple
     // texture tiles for one given block paint texture.
@@ -59,6 +62,9 @@ public static class PaintTextures
     static void ParsePaintConfig(XElement root)
     {
         Ready = false;
+        PaintMosaicOverrides.Reset();
+        PaintUvMappings.Clear();
+        paintMappingAtlas = null;
         UvMap.Clear();
         PaintsAdded = 0;
         PaintConfigs.Clear();
@@ -129,6 +135,7 @@ public static class PaintTextures
             index = builtinPaints + PaintsAdded,
             textureName = "missing_paint"
         };
+        PaintUvMappings[textureID] = atlas.uvMapping[textureID];
         return (ushort)textureID;
     }
 
@@ -195,6 +202,7 @@ public static class PaintTextures
         if (atlas.uvMapping.Length < textureID + 1)
             Array.Resize(ref atlas.uvMapping, textureID + 1);
         atlas.uvMapping[textureID] = tex.tiling;
+        PaintUvMappings[textureID] = tex.tiling;
         return textureID;
     }
 
@@ -296,7 +304,9 @@ public static class PaintTextures
         // Patch textures right away
         // Re-Do when options change
         PatchCustomPaints();
+        paintMappingAtlas = paintAtlas;
         Ready = !isDedicatedServer;
+        PaintMosaicOverrides.ApplyIfReady();
         PaintShader.ApplyIfReady();
     }
 
@@ -304,7 +314,44 @@ public static class PaintTextures
     [HarmonyPatch(typeof(GameManager), "SaveAndCleanupWorld")]
     private static class SaveAndCleanupWorld
     {
-        private static void Prefix() => Ready = false;
+        private static void Prefix()
+        {
+            Ready = false;
+            PaintMosaicOverrides.Reset();
+            PaintUvMappings.Clear();
+            paintMappingAtlas = null;
+        }
+    }
+
+    /// <summary>Restores custom UV entries after vanilla reloads the block paint atlas, preserving mapped IDs.</summary>
+    [HarmonyPatch(typeof(TextureAtlasBlocks), "LoadTextureAtlas")]
+    private static class TextureAtlasBlocksLoadTextureAtlas
+    {
+        private static void Postfix(TextureAtlasBlocks __instance, bool __result)
+        {
+            if (!__result || !Ready || !ReferenceEquals(__instance, paintMappingAtlas) ||
+                PaintUvMappings.Count == 0) return;
+            if (__instance.uvMapping == null)
+                throw new InvalidOperationException("Block paint texture atlas has no UV mapping after reload.");
+
+            int length = __instance.uvMapping.Length;
+            foreach (int index in PaintUvMappings.Keys)
+                length = Math.Max(length, index + 1);
+            if (length != __instance.uvMapping.Length)
+                Array.Resize(ref __instance.uvMapping, length);
+
+            foreach (var mapping in PaintUvMappings)
+            {
+                UVRectTiling existing = __instance.uvMapping[mapping.Key];
+                if (!existing.Equals(default(UVRectTiling)) && !existing.Equals(mapping.Value))
+                {
+                    Log.Error("[OcbCustomTextures] Cannot restore block paint UV mapping {0} ('{1}'): the slot is occupied by '{2}'.",
+                        mapping.Key, mapping.Value.textureName, existing.textureName);
+                    continue;
+                }
+                __instance.uvMapping[mapping.Key] = mapping.Value;
+            }
+        }
     }
 
     // ####################################################################
@@ -535,7 +582,7 @@ public static class PaintTextures
         Func<Texture2DArray, CommandBuffer, List<Texture>, Texture2DArray> apply,
         string channel)
     {
-        if (PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired)
+        if (PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired && !PaintMosaicOverrides.HasOverrides)
             return texture;
         if (GameManager.IsDedicatedServer) return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
@@ -551,6 +598,7 @@ public static class PaintTextures
                 bool estimated = TryGetAdditionalTextureArrayBytes(
                     texture, patched, out long addedBytes);
                 Graphics.ExecuteCommandBuffer(cmds);
+                PaintMosaicOverrides.ApplyChannel(patched, channel);
                 OcbCustomTextures.ReleaseTexture(texture, patched);
                 installed = true;
                 if (!estimated)
@@ -651,6 +699,8 @@ public static class PaintTextures
             : LoadTexture(OcbCustomTextures.CommonBundle, fallback, out srcidx);
         if (tex != null && src != null && !src.Path.IsBundle)
             temporaryTextures.Add(tex);
+        ValidatePatchTextureSource(copy, tiling.index + i, tex, srcidx,
+            src != null ? src.Assets[i] : fallback);
         PatchTexture(cmds, copy, tiling.index + i, tex, srcidx);
     }
 

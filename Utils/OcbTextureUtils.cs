@@ -264,6 +264,30 @@ public static class OcbTextureUtils
         else Log.Error("[OcbCustomTextures] Invalid texture type to apply pixels");
     }
 
+    internal static void ValidatePatchTextureSource(Texture2DArray destination, int slice,
+        Texture texture, int sourceSlice, string sourceName = null)
+    {
+        string source = string.IsNullOrEmpty(sourceName) ? string.Empty : " '" + sourceName + "'";
+        int offset = GetMipMapOffset();
+        if (destination == null || slice < 0 || slice >= destination.depth)
+            throw new InvalidOperationException("Invalid block paint destination slice " + slice + ".");
+        if (texture == null)
+            throw new InvalidOperationException("Missing block paint texture source" + source + " for slice " + slice + ".");
+        if (offset < 0 || offset >= texture.mipmapCount ||
+            (texture is Texture2DArray array && (sourceSlice < 0 || sourceSlice >= array.depth)) ||
+            (!(texture is Texture2DArray) && (!(texture is Texture2D) || sourceSlice != 0)) ||
+            GraphicsFormatUtility.GetLinearFormat(texture.graphicsFormat) !=
+                GraphicsFormatUtility.GetLinearFormat(destination.graphicsFormat))
+            throw new InvalidOperationException("Invalid or incompatible block paint texture source" + source + " for slice " + slice + ".");
+        for (int mip = 0; mip < destination.mipmapCount; mip++)
+        {
+            int sourceMip = Math.Min(offset + mip, texture.mipmapCount - 1);
+            if (Math.Max(1, texture.width >> sourceMip) != Math.Max(1, destination.width >> mip) ||
+                Math.Max(1, texture.height >> sourceMip) != Math.Max(1, destination.height >> mip))
+                throw new InvalidOperationException("Source dimensions do not match block paint texture slice " + slice + source + ".");
+        }
+    }
+
     // Copy `src` into `dst[idx]`, assuming that
     // `src` is full 2k texture into array that is
     // quality constrained (e.g. 1024 for half).

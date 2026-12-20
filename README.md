@@ -144,6 +144,35 @@ To overwrite any existing texture in the atlas, you just need to
 define the id as the number of the texture ID you want overwritten:
 E.g. `<opaque id="65" ... >` to overwrite `Plywood` textures.
 
+Alternatively, configure whole-mosaic images in `Config/worldglobal.xml`:
+
+```xml
+<configs><append xpath="/worldglobal">
+	<opaque-texture id="65"
+		albedo="#@modfolder(MyMod):Resources/Textures.unity3d?assets/plywood_diffuse.png"
+		normal="#@modfolder(MyMod):Resources/Textures.unity3d?assets/plywood_normal.png"
+		specular="#@modfolder(MyMod):Resources/Textures.unity3d?assets/plywood_specular.png"/>
+</append></configs>
+```
+
+The albedo attribute also accepts the legacy name `diffuse`.
+
+`id` is the texture ID shown by `ct uvs opaque`, not the paint ID. Alternatively,
+use `slice` instead of `id` to select the mosaic's first array slice. Each optional
+channel is one complete image, supplied as a bundled Texture2D or a standalone image
+path. It must contain a grid of square tiles matching the mosaic; tiles are read
+from top left, row by row, and resampled to the active array size. Import bundled
+normal maps as linear default textures with X in red and Y in green, not as Unity
+normal-map assets. Albedo and specular sources should be sRGB. The specular image
+uses the MOER packing described below. Height overrides are not supported.
+
+Whole-mosaic overrides take precedence over `<opaque>` sources for specified
+channels; unspecified channels keep their existing sources. Duplicate definitions
+for a channel are errors. Overrides apply whether the custom shader is enabled or
+not, and are reapplied when texture quality changes. Image conversion and
+compression happen on the main thread and can delay loading. Reload the world
+after changing their XML definitions.
+
 ### Optional PBR Standard shader packing format
 
 The shader for the painted blocks additionally can use another optional
@@ -272,12 +301,12 @@ projections.
 
 ## Block paint texture reloads
 
-In an active client world, `ct load texture <id>` reloads configured custom sources
-for the block paint texture ID's entire mosaic. Before replacing source bundles, use
-`ct load texture <id> unload`; this releases cached bundles without destroying live
-assets. Run the reload command after replacing them. IDs refer to texture IDs from
-`ct uvs opaque`, not paint IDs; vanilla textures without configured custom sources
-cannot be restored this way.
+In an active client world, `ct load texture <id>` reloads configured custom and
+whole-mosaic sources for the block paint texture ID's entire mosaic. Before replacing
+source bundles, use `ct load texture <id> unload`; this releases cached bundles
+without destroying live assets. Run the reload command after replacing them. IDs
+refer to texture IDs from `ct uvs opaque`, not paint IDs; vanilla textures without
+configured custom sources cannot be restored this way.
 
 `ct load texture <id> <albedo|normal|specular> <png>` temporarily replaces one
 channel with a PNG of the entire mosaic (aliases `diffuse` and `moer` are accepted).
@@ -285,7 +314,8 @@ The image must be a grid of square tiles matching the mosaic's layout. Normal PN
 use RGB normal-map encoding; X is packed into alpha for the game's block paint array.
 Only DXT1, DXT5, RGB24 and RGBA32 arrays are supported, and normal arrays require
 alpha. Height and MicroSplat reloads are not available without the conversion path.
-Changes last until the texture arrays are reloaded or the world is reloaded.
+Changes last until the texture arrays or configured sources are reloaded, or the
+world is reloaded.
 
 ## Changelog
 
@@ -297,6 +327,7 @@ Changes last until the texture arrays are reloaded or the world is reloaded.
 - Add a texture-array surface shader for block-paint textures.
 - Spread texture-atlas exports across frames to keep large dumps responsive.
 - Add commands to reload shader bundles and block-paint mosaics.
+- Persist block-paint mosaic texture overrides across atlas reloads.
 
 ### Version 0.9.0
 
