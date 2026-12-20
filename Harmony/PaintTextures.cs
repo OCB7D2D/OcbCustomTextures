@@ -27,6 +27,11 @@ public static class PaintTextures
 
     internal static IEnumerable<TextureConfig> ConfiguredTextures => PaintConfigs.Values;
     internal static bool Ready { get; private set; }
+
+    // ####################################################################
+    // Track block paint atlas state and texture banks
+    // ####################################################################
+
     static readonly Dictionary<int, UVRectTiling> PaintUvMappings
         = new Dictionary<int, UVRectTiling>();
     static TextureAtlasBlocks paintMappingAtlas;
@@ -35,7 +40,70 @@ public static class PaintTextures
     // texture tiles for one given block paint texture.
     static int PaintsAdded = 0;
 
-    static int MaxTextureArrayDepth => SystemInfo.maxTextureArraySlices;
+    internal const int MaxBanks = 4;
+    static readonly Texture2DArray[][] ExtraBanks =
+    {
+        new Texture2DArray[MaxBanks], new Texture2DArray[MaxBanks],
+        new Texture2DArray[MaxBanks]
+    };
+    static readonly List<Texture2DArray> RetiredBanks = new List<Texture2DArray>();
+
+    internal static int BankSize { get; private set; }
+    internal static int SliceCount => Math.Max(0, builtinPaints + PaintsAdded);
+    internal static int BankCount => BankSize > 0
+        ? Math.Max(1, (int)(((long)SliceCount + BankSize - 1) / BankSize)) : 1;
+
+    /// <summary>Uses float vertex colors above 2048 slices because compressed color attributes cannot represent every virtual slice.</summary>
+    [HarmonyPatch(typeof(GameUtils), "ApplyCompressedVertexAttributes")]
+    private static class PreserveSlicePrecision
+    {
+        private static void Postfix(Span<VertexAttributeDescriptor> attributes)
+        {
+            if (GameManager.IsDedicatedServer || SliceCount <= 2048) return;
+            for (int i = 0; i < attributes.Length; i++)
+                if (attributes[i].attribute == VertexAttribute.Color)
+                {
+                    VertexAttributeDescriptor attribute = attributes[i];
+                    attribute.format = VertexAttributeFormat.Float32;
+                    attributes[i] = attribute;
+                }
+        }
+    }
+
+    // Collect the allocated texture-array banks for one atlas channel.
+    internal static Texture2DArray[] GetChannelBanks(Texture2DArray bankZero, int channel)
+    {
+        if (channel < 0 || channel >= ExtraBanks.Length)
+            throw new ArgumentOutOfRangeException(nameof(channel));
+        if (bankZero == null) throw new InvalidOperationException("Block paint texture bank 0 is unavailable.");
+        var banks = new Texture2DArray[BankCount];
+        banks[0] = bankZero;
+        for (int i = 1; i < banks.Length; i++)
+        {
+            banks[i] = ExtraBanks[channel][i];
+            if (banks[i] == null)
+                throw new InvalidOperationException("Block paint texture bank " + i + " is unavailable for channel " + channel + ".");
+        }
+        return banks;
+    }
+
+    // Map a virtual paint slice to its channel bank and bank-local slice index.
+    internal static Texture2DArray GetSlice(TextureAtlas atlas, int channel, int virtualSlice, out int localSlice)
+    {
+        if (atlas == null || BankSize <= 0 || virtualSlice < 0 || virtualSlice >= SliceCount)
+            throw new ArgumentOutOfRangeException(nameof(virtualSlice), virtualSlice, "Invalid block paint texture slice.");
+        Texture texture = channel == 0 ? atlas.diffuseTexture : channel == 1 ? atlas.normalTexture :
+            channel == 2 ? atlas.specularTexture : throw new ArgumentOutOfRangeException(nameof(channel));
+        if (!(texture is Texture2DArray bankZero) || bankZero == null)
+            throw new InvalidOperationException("Block paint texture bank 0 is unavailable.");
+        int bank = virtualSlice / BankSize;
+        localSlice = virtualSlice % BankSize;
+        Texture2DArray selected = bank < BankCount && bank < MaxBanks
+            ? bank == 0 ? bankZero : ExtraBanks[channel][bank] : null;
+        if (selected == null || localSlice >= selected.depth)
+            throw new InvalidOperationException("Block paint texture slice is not allocated: " + virtualSlice);
+        return selected;
+    }
 
     // UvMap to resolve any block texture reference
     // Used to replace texture string ids in xml config
@@ -160,7 +228,7 @@ public static class PaintTextures
             MissingPaintTexture.ClearRequirement();
             return;
         }
-        if (builtinPaints + PaintsAdded >= MaxTextureArrayDepth)
+        if ((long)builtinPaints + PaintsAdded >= (long)BankSize * MaxBanks)
         {
             MissingPaintTexture.ClearRequirement();
             Log.Error("[OcbCustomTextures] No texture atlas capacity remains for the missing-paint fallback; {0} removed custom paint IDs will stay unmapped.",
@@ -168,6 +236,8 @@ public static class PaintTextures
             return;
         }
 
+        if (builtinPaints + PaintsAdded >= BankSize)
+            PaintShader.RequireBankSupport();
         MissingPaintTexture.Require();
         ushort textureID = GetMissingPaintTextureID(atlas);
         PaintsAdded++;
@@ -224,8 +294,8 @@ public static class PaintTextures
         bool isDedicatedServer = GameManager.IsDedicatedServer;
         if (!isDedicatedServer)
         {
-            int limit = MaxTextureArrayDepth;
-            if (limit <= 0)
+            BankSize = SystemInfo.maxTextureArraySlices;
+            if (BankSize <= 0)
                 throw new InvalidOperationException("The graphics device reported an invalid texture array slice limit.");
             if (builtinPaints == -1)
             {
@@ -234,14 +304,13 @@ public static class PaintTextures
                 else
                     throw new Exception("Albedo not a texture2Darray!");
             }
-            if (builtinPaints > limit)
+            if (builtinPaints > BankSize)
                 throw new InvalidOperationException("The vanilla block paint atlas exceeds the device texture array slice limit.");
         }
         // ToDo: Resize UvMapping in once go here!?
         if (BlockTextureData.list.Length < ExtendedPaintIds.PaintIdCapacity)
             Array.Resize(ref BlockTextureData.list, ExtendedPaintIds.PaintIdCapacity);
         var activePaintIds = new HashSet<int>();
-        var excludedConfigs = new List<TextureConfig>();
         foreach (TextureConfig cfg in PaintConfigs.Values)
         {
             if (long.TryParse(cfg.ID, System.Globalization.NumberStyles.Integer,
@@ -258,13 +327,12 @@ public static class PaintTextures
             }
             else
             {
-                if (!isDedicatedServer && (long)builtinPaints + PaintsAdded + cfg.Length > MaxTextureArrayDepth)
-                {
-                    excludedConfigs.Add(cfg);
-                    Log.Error("Block paint texture '{0}' needs {1} slices, but the texture atlas capacity is exhausted ({2}/{3}).",
-                        cfg.ID, cfg.Length, builtinPaints + PaintsAdded, MaxTextureArrayDepth);
-                    continue;
-                }
+                if (!isDedicatedServer && (long)builtinPaints + PaintsAdded + cfg.Length > (long)BankSize * MaxBanks)
+                    throw new InvalidOperationException(string.Format(
+                        "Block paint texture '{0}' needs {1} slices, exceeding the device's four-bank capacity ({2}/{3}).",
+                        cfg.ID, cfg.Length, builtinPaints + PaintsAdded, (long)BankSize * MaxBanks));
+                if (!isDedicatedServer && (long)builtinPaints + PaintsAdded + cfg.Length > BankSize)
+                    PaintShader.RequireBankSupport();
                 if (cfg.SortIndex < byte.MinValue || cfg.SortIndex > byte.MaxValue)
                     throw new ArgumentOutOfRangeException(nameof(cfg.SortIndex),
                         cfg.SortIndex, "SortIndex must be between 0 and 255.");
@@ -296,14 +364,15 @@ public static class PaintTextures
                 activePaintIds.Add(data.ID);
             }
         }
-        foreach (TextureConfig cfg in excludedConfigs)
-            PaintConfigs.Remove(cfg.ID);
+        int totalPaints = 0;
+        for (int paintId = 1; paintId < BlockTextureData.list.Length; paintId++)
+            if (BlockTextureData.list[paintId] != null) totalPaints++;
         if (!isDedicatedServer)
             AddMissingPaints(paintAtlas, activePaintIds);
         PaintIdMappings.Save();
         // Patch textures right away
         // Re-Do when options change
-        PatchCustomPaints();
+        PatchCustomPaints(activePaintIds.Count, totalPaints);
         paintMappingAtlas = paintAtlas;
         Ready = !isDedicatedServer;
         PaintMosaicOverrides.ApplyIfReady();
@@ -320,6 +389,9 @@ public static class PaintTextures
             PaintMosaicOverrides.Reset();
             PaintUvMappings.Clear();
             paintMappingAtlas = null;
+            ClearExtraBanks();
+            BankSize = 0;
+            PaintsAdded = 0;
         }
     }
 
@@ -388,7 +460,7 @@ public static class PaintTextures
     // to the GPU, although overhead for it should be minimal.
     // ####################################################################
 
-    private static void PatchCustomPaints()
+    private static void PatchCustomPaints(int addedPaints, int totalPaints)
     {
         if (PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired) return;
         if (GameManager.IsDedicatedServer) return;
@@ -405,55 +477,65 @@ public static class PaintTextures
             throw new Exception("Specular not a texture2Darray!");
         var cmds = new CommandBuffer();
         var temporaryTextures = new List<Texture>();
-        Texture2DArray albedo2Dcpy = albedo2Darr;
-        Texture2DArray norm2Dcpy = norm2Darr;
-        Texture2DArray spec2Dcpy = spec2Darr;
+        Texture2DArray[] albedoBanks = null, normalBanks = null, specularBanks = null;
         bool installed = false;
         try
         {
-            albedo2Dcpy = ApplyAlbedoTextures(albedo2Darr, cmds, temporaryTextures);
-            norm2Dcpy = ApplyNormalTextures(norm2Darr, cmds, temporaryTextures);
-            spec2Dcpy = ApplySpecularTexture(spec2Darr, cmds, temporaryTextures);
+            albedoBanks = ApplyAlbedoTextures(albedo2Darr, cmds, temporaryTextures);
+            normalBanks = ApplyNormalTextures(norm2Darr, cmds, temporaryTextures);
+            specularBanks = ApplySpecularTexture(spec2Darr, cmds, temporaryTextures);
             using (ResetQualitySettings reset = new ResetQualitySettings())
             {
                 Graphics.ExecuteCommandBuffer(cmds);
             }
 
-            long albedoAddedBytes = 0;
-            long normalAddedBytes = 0;
-            long specularAddedBytes = 0;
-            bool estimated = TryGetAdditionalTextureArrayBytes(
-                albedo2Darr, albedo2Dcpy, out albedoAddedBytes) &&
-                TryGetAdditionalTextureArrayBytes(
-                    norm2Darr, norm2Dcpy, out normalAddedBytes) &&
-                TryGetAdditionalTextureArrayBytes(
-                    spec2Darr, spec2Dcpy, out specularAddedBytes);
+            long albedoBytes = 0, normalBytes = 0, moerBytes = 0;
+            long albedoAddedBytes = 0, normalAddedBytes = 0, moerAddedBytes = 0;
+            bool estimated = TryGetTextureArrayUsageBytes(
+                albedo2Darr, albedoBanks, out albedoBytes, out albedoAddedBytes) &&
+                TryGetTextureArrayUsageBytes(
+                    norm2Darr, normalBanks, out normalBytes, out normalAddedBytes) &&
+                TryGetTextureArrayUsageBytes(
+                    spec2Darr, specularBanks, out moerBytes, out moerAddedBytes);
 
-            paint.TexDiffuse = atlas.diffuseTexture = albedo2Dcpy;
-            paint.TexNormal = atlas.normalTexture = norm2Dcpy;
-            paint.TexSpecular = atlas.specularTexture = spec2Dcpy;
+            RetireExtraBanks(ReplaceExtraBanks(0, albedoBanks));
+            RetireExtraBanks(ReplaceExtraBanks(1, normalBanks));
+            RetireExtraBanks(ReplaceExtraBanks(2, specularBanks));
+            paint.TexDiffuse = atlas.diffuseTexture = albedoBanks[0];
+            paint.TexNormal = atlas.normalTexture = normalBanks[0];
+            paint.TexSpecular = atlas.specularTexture = specularBanks[0];
             installed = true;
             if (estimated)
             {
-                long totalAddedBytes = albedoAddedBytes + normalAddedBytes +
-                    specularAddedBytes;
-                Log.Out("Custom block paint textures add an estimated {0:F2} MiB of GPU texture storage (albedo {1:F2}, normal {2:F2}, specular {3:F2} MiB).",
-                    ToMiB(totalAddedBytes), ToMiB(albedoAddedBytes),
-                    ToMiB(normalAddedBytes), ToMiB(specularAddedBytes));
+                long totalBytes = albedoBytes + normalBytes + moerBytes;
+                long totalAddedBytes = albedoAddedBytes + normalAddedBytes + moerAddedBytes;
+                Log.Out("[OcbCustomTextures] Added {0} ({2} VRAM) custom paints ({1} total, {3} VRAM)",
+                    addedPaints, totalPaints, toReadableSize(totalAddedBytes), toReadableSize(totalBytes));
+                #if DEBUG
+                Log.Out("[OcbCustomTextures]   albedo {0}/{1} (format: {2})",
+                    toReadableSize(albedoAddedBytes), toReadableSize(albedoBytes),
+                    albedoBanks[0].format);
+                Log.Out("[OcbCustomTextures]   normal {0}/{1} (format: {2})",
+                    toReadableSize(normalAddedBytes), toReadableSize(normalBytes),
+                    normalBanks[0].format);
+                Log.Out("[OcbCustomTextures]   MOER {0}/{1} (format: {2})",
+                    toReadableSize(moerAddedBytes), toReadableSize(moerBytes),
+                    specularBanks[0].format);
+                #endif
             }
             else
-                Log.Warning("Could not estimate GPU texture storage for custom block paint textures.");
+                Log.Warning("[OcbCustomTextures] Could not estimate GPU texture storage for custom paints.");
 
             // Post patch, since our xml config is loaded too late
-            OcbCustomTextures.ReleaseTexture(albedo2Darr, albedo2Dcpy);
+            OcbCustomTextures.ReleaseTexture(albedo2Darr, albedoBanks[0]);
             #if DEBUG
             Log.Out("[OcbCustomTextures] Set albedo: {0}", paint.TexDiffuse);
             #endif
-            OcbCustomTextures.ReleaseTexture(norm2Darr, norm2Dcpy);
+            OcbCustomTextures.ReleaseTexture(norm2Darr, normalBanks[0]);
             #if DEBUG
             Log.Out("[OcbCustomTextures] Set normal: {0}", paint.TexNormal);
             #endif
-            OcbCustomTextures.ReleaseTexture(spec2Darr, spec2Dcpy);
+            OcbCustomTextures.ReleaseTexture(spec2Darr, specularBanks[0]);
             #if DEBUG
             Log.Out("[OcbCustomTextures] Set MOER: {0}", paint.TexSpecular);
             #endif
@@ -466,9 +548,9 @@ public static class PaintTextures
                 UnityEngine.Object.Destroy(texture);
             if (!installed)
             {
-                DestroyTextureCopy(albedo2Darr, albedo2Dcpy);
-                DestroyTextureCopy(norm2Darr, norm2Dcpy);
-                DestroyTextureCopy(spec2Darr, spec2Dcpy);
+                DestroyBanks(albedo2Darr, albedoBanks);
+                DestroyBanks(norm2Darr, normalBanks);
+                DestroyBanks(spec2Darr, specularBanks);
             }
             else
                 MissingPaintTexture.Release();
@@ -523,22 +605,59 @@ public static class PaintTextures
     // ####################################################################
 
     static Texture2DArray PatchAlbedo(Texture2DArray texture)
-        => PatchTextureAtlas(texture, ApplyAlbedoTextures, "albedo");
+        => PatchTextureAtlas(texture, ApplyAlbedoTextures, "albedo", 0);
 
     static Texture2DArray PatchNormal(Texture2DArray texture)
-        => PatchTextureAtlas(texture, ApplyNormalTextures, "normal");
+        => PatchTextureAtlas(texture, ApplyNormalTextures, "normal", 1);
 
     static Texture2DArray PatchSpecular(Texture2DArray texture)
-        => PatchTextureAtlas(texture, ApplySpecularTexture, "specular");
+        => PatchTextureAtlas(texture, ApplySpecularTexture, "specular", 2);
 
     // ####################################################################
     // ####################################################################
 
-    static void DestroyTextureCopy(Texture2DArray original,
-        Texture2DArray copy)
+    static void DestroyBanks(Texture2DArray original, Texture2DArray[] banks)
     {
-        if (copy != null && copy != original)
-            UnityEngine.Object.Destroy(copy);
+        if (banks == null) return;
+        foreach (Texture2DArray bank in banks)
+            if (bank != null && bank != original) UnityEngine.Object.Destroy(bank);
+    }
+
+    static Texture2DArray[] ReplaceExtraBanks(int channel, Texture2DArray[] banks)
+    {
+        var previous = (Texture2DArray[])ExtraBanks[channel].Clone();
+        for (int i = 1; i < MaxBanks; i++)
+            ExtraBanks[channel][i] = i < banks.Length ? banks[i] : null;
+        return previous;
+    }
+
+    static void RetireExtraBanks(Texture2DArray[] banks)
+    {
+        for (int i = 1; i < banks.Length; i++)
+            if (banks[i] != null) RetiredBanks.Add(banks[i]);
+    }
+
+    internal static void ReleaseRetiredBanks(MeshDescription mesh)
+    {
+        if (mesh?.textureAtlas == null || mesh.textureAtlas.diffuseTexture != mesh.TexDiffuse ||
+            mesh.textureAtlas.normalTexture != mesh.TexNormal || mesh.textureAtlas.specularTexture != mesh.TexSpecular)
+            return;
+        foreach (Texture2DArray bank in RetiredBanks)
+            if (bank != null) UnityEngine.Object.Destroy(bank);
+        RetiredBanks.Clear();
+    }
+
+    static void ClearExtraBanks()
+    {
+        for (int channel = 0; channel < ExtraBanks.Length; channel++)
+            for (int i = 1; i < MaxBanks; i++)
+            {
+                if (ExtraBanks[channel][i] != null) UnityEngine.Object.Destroy(ExtraBanks[channel][i]);
+                ExtraBanks[channel][i] = null;
+            }
+        foreach (Texture2DArray bank in RetiredBanks)
+            if (bank != null) UnityEngine.Object.Destroy(bank);
+        RetiredBanks.Clear();
     }
 
     static bool TryGetTextureArrayStorageBytes(Texture2DArray texture,
@@ -565,50 +684,69 @@ public static class PaintTextures
         return true;
     }
 
-    static bool TryGetAdditionalTextureArrayBytes(Texture2DArray original,
-        Texture2DArray patched, out long bytes)
+    static bool TryGetTextureArrayUsageBytes(Texture2DArray original,
+        Texture2DArray[] banks, out long totalBytes, out long addedBytes)
     {
-        bytes = 0;
-        if (!TryGetTextureArrayStorageBytes(original, out long originalBytes) ||
-            !TryGetTextureArrayStorageBytes(patched, out long patchedBytes))
-            return false;
-        bytes = Math.Max(0L, patchedBytes - originalBytes);
+        totalBytes = 0;
+        addedBytes = 0;
+        if (!TryGetTextureArrayStorageBytes(original, out long originalBytes)) return false;
+        foreach (Texture2DArray bank in banks)
+        {
+            if (!TryGetTextureArrayStorageBytes(bank, out long bankBytes)) return false;
+            totalBytes += bankBytes;
+        }
+        addedBytes = Math.Max(0L, totalBytes - originalBytes);
         return true;
     }
 
-    static double ToMiB(long bytes) => bytes / (1024.0 * 1024.0);
+    static string toReadableSize(long bytes)
+    {
+        const double KiB = 1024.0;
+        const double MiB = KiB * 1024;
+        const double GiB = MiB * 1024;
+        if (bytes >= 500 * MiB) return string.Format("{0:F1} GB", bytes / GiB);
+        if (bytes >= 500 * KiB) return string.Format("{0:F1} MB", bytes / MiB);
+        return string.Format("{0:F1} KB", bytes / KiB);
+    }
 
     static Texture2DArray PatchTextureAtlas(Texture2DArray texture,
-        Func<Texture2DArray, CommandBuffer, List<Texture>, Texture2DArray> apply,
-        string channel)
+        Func<Texture2DArray, CommandBuffer, List<Texture>, Texture2DArray[]> apply,
+        string channel, int channelIndex)
     {
+        if (!Ready || GameManager.IsDedicatedServer) return texture;
         if (PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired && !PaintMosaicOverrides.HasOverrides)
             return texture;
-        if (GameManager.IsDedicatedServer) return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
         using (ResetQualitySettings reset = new ResetQualitySettings())
         {
             var cmds = new CommandBuffer();
             var temporaryTextures = new List<Texture>();
-            Texture2DArray patched = texture;
+            Texture2DArray[] banks = null, previous = null;
             bool installed = false;
             try
             {
-                patched = apply(texture, cmds, temporaryTextures);
-                bool estimated = TryGetAdditionalTextureArrayBytes(
-                    texture, patched, out long addedBytes);
+                banks = apply(texture, cmds, temporaryTextures);
+                bool estimated = TryGetTextureArrayUsageBytes(
+                    texture, banks, out long totalBytes, out long addedBytes);
                 Graphics.ExecuteCommandBuffer(cmds);
-                PaintMosaicOverrides.ApplyChannel(patched, channel);
-                OcbCustomTextures.ReleaseTexture(texture, patched);
+                previous = ReplaceExtraBanks(channelIndex, banks);
+                PaintMosaicOverrides.ApplyChannel(banks[0], channel);
+                OcbCustomTextures.ReleaseTexture(texture, banks[0]);
+                RetireExtraBanks(previous);
                 installed = true;
                 if (!estimated)
-                    Log.Warning("Could not estimate GPU texture storage for custom block paint {0} atlas.",
+                    Log.Warning("[OcbCustomTextures] Could not estimate GPU texture storage for custom block paint {0} atlas.",
                         channel);
-                else if (addedBytes > 0)
-                    Log.Out("Custom block paint {0} atlas adds an estimated {1:F2} MiB of GPU texture storage.",
-                        channel, ToMiB(addedBytes));
-                Log.Out("[OcbCustomTextures] Patched: {0}", patched);
-                return patched;
+                else
+                {
+                    if (addedBytes > 0)
+                        Log.Out("[OcbCustomTextures] Custom block paint {0} atlas adds an estimated {1} of GPU texture storage.",
+                            channel, toReadableSize(addedBytes));
+                    Log.Out("[OcbCustomTextures] Block paint {0} texture arrays use an estimated {1} of GPU texture storage in total.",
+                        channel, toReadableSize(totalBytes));
+                }
+                Log.Out("[OcbCustomTextures] Patched: {0} ({1} banks)", banks[0], banks.Length);
+                return banks[0];
             }
             finally
             {
@@ -616,7 +754,10 @@ public static class PaintTextures
                 foreach (Texture temporaryTexture in temporaryTextures)
                     UnityEngine.Object.Destroy(temporaryTexture);
                 if (!installed)
-                    DestroyTextureCopy(texture, patched);
+                {
+                    if (previous != null) ReplaceExtraBanks(channelIndex, previous);
+                    DestroyBanks(texture, banks);
+                }
                 else if (channel == "albedo")
                     MissingPaintTexture.Release();
             }
@@ -626,17 +767,17 @@ public static class PaintTextures
     // ####################################################################
     // ####################################################################
 
-    static Texture2DArray ApplyAlbedoTextures(Texture2DArray texture,
+    static Texture2DArray[] ApplyAlbedoTextures(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
         => ApplyTextures(texture, cmds, temporaryTextures, x => x.Albedo,
             "assets/defaultdiffuse.png", true);
 
-    static Texture2DArray ApplyNormalTextures(Texture2DArray texture,
+    static Texture2DArray[] ApplyNormalTextures(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
         => ApplyTextures(texture, cmds, temporaryTextures, x => x.Normal,
             "assets/defaultnormal.png", false);
 
-    static Texture2DArray ApplySpecularTexture(Texture2DArray texture,
+    static Texture2DArray[] ApplySpecularTexture(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
         => ApplyTextures(texture, cmds, temporaryTextures, x => x.Specular,
             "assets/defaultspecular.png", false);
@@ -644,45 +785,53 @@ public static class PaintTextures
     // ####################################################################
     // ####################################################################
 
-    static Texture2DArray ApplyTextures(Texture2DArray texture,
+    static Texture2DArray[] ApplyTextures(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures,
         Func<TextureConfig, TextureAssetUrl> lookup, string fallback,
         bool albedo)
     {
         if (PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired)
-            return texture;
-        if (GameManager.IsDedicatedServer) return texture;
-        if (!texture.name.StartsWith("ta_opaque")) return texture;
-        long requestedDepth = (long)texture.depth + PaintsAdded;
-        if (requestedDepth > MaxTextureArrayDepth)
-        {
-            Log.Error("[OcbCustomTextures] Cannot expand block paint texture atlas from {0} to {1} slices: device limit is {2}.",
-                texture.depth, requestedDepth, MaxTextureArrayDepth);
-            return texture;
-        }
-        var copy = ResizeTextureArray(cmds, texture,
-            (int)requestedDepth, true, true);
+            return new[] { texture };
+        if (BankSize <= 0 || texture.depth != builtinPaints || SliceCount > (long)BankSize * MaxBanks)
+            throw new InvalidOperationException("Block paint texture array depth or device bank capacity is invalid.");
+        var banks = new Texture2DArray[BankCount];
         try
         {
+            banks[0] = ResizeTextureArray(cmds, texture, Math.Min(SliceCount, BankSize), true, true);
+            for (int bank = 1; bank < banks.Length; bank++)
+            {
+                int depth = Math.Min(BankSize, SliceCount - bank * BankSize);
+                var array = new Texture2DArray(texture.width, texture.height, depth,
+                    texture.graphicsFormat, TextureCreationFlags.MipChain, texture.mipmapCount);
+                banks[bank] = array;
+                array.name = "extended_" + texture.name + "_bank" + bank;
+                array.filterMode = banks[0].filterMode;
+                array.wrapModeU = banks[0].wrapModeU;
+                array.wrapModeV = banks[0].wrapModeV;
+                array.wrapModeW = banks[0].wrapModeW;
+                array.anisoLevel = banks[0].anisoLevel;
+                array.mipMapBias = banks[0].mipMapBias;
+                if (!texture.isReadable) array.Apply(false, true);
+            }
             foreach (TextureConfig cfg in PaintConfigs.Values)
-                for (int i = 0; i < cfg.Length; i += 1)
-                    PatchTextures(cmds, copy, temporaryTextures, lookup(cfg),
+                for (int i = 0; i < cfg.Length; i++)
+                    PatchTextures(cmds, banks, temporaryTextures, lookup(cfg),
                         cfg.tiling, i, fallback);
             if (MissingPaintTexture.IsRequired)
             {
-                int missingPaintSlice = builtinPaints + PaintsAdded - 1;
+                int slice = builtinPaints + PaintsAdded - 1;
                 if (albedo)
-                    PatchTexture(cmds, copy, missingPaintSlice,
+                    PatchTexture(cmds, banks[slice / BankSize], slice % BankSize,
                         MissingPaintTexture.GetTexture());
                 else
-                    PatchTextures(cmds, copy, temporaryTextures, null,
-                        new UVRectTiling { index = missingPaintSlice }, 0, fallback);
+                    PatchTextures(cmds, banks, temporaryTextures, null,
+                        new UVRectTiling { index = slice }, 0, fallback);
             }
-            return copy;
+            return banks;
         }
         catch
         {
-            DestroyTextureCopy(texture, copy);
+            DestroyBanks(texture, banks);
             throw;
         }
     }
@@ -690,7 +839,7 @@ public static class PaintTextures
     // ####################################################################
     // ####################################################################
 
-    static void PatchTextures(CommandBuffer cmds, Texture2DArray copy,
+    static void PatchTextures(CommandBuffer cmds, Texture2DArray[] banks,
         List<Texture> temporaryTextures, TextureAssetUrl src,
         UVRectTiling tiling, int i, string fallback)
     {
@@ -699,9 +848,12 @@ public static class PaintTextures
             : LoadTexture(OcbCustomTextures.CommonBundle, fallback, out srcidx);
         if (tex != null && src != null && !src.Path.IsBundle)
             temporaryTextures.Add(tex);
-        ValidatePatchTextureSource(copy, tiling.index + i, tex, srcidx,
+        int virtualSlice = tiling.index + i;
+        Texture2DArray destination = banks[virtualSlice / BankSize];
+        int slice = virtualSlice % BankSize;
+        ValidatePatchTextureSource(destination, slice, tex, srcidx,
             src != null ? src.Assets[i] : fallback);
-        PatchTexture(cmds, copy, tiling.index + i, tex, srcidx);
+        PatchTexture(cmds, destination, slice, tex, srcidx);
     }
 
     // ####################################################################

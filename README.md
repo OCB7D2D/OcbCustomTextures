@@ -44,11 +44,23 @@ be recovered from the remaining segments. An interrupted mapping save can leave 
 `paintmappings.nim.tmp` file; preserve it and the `.bak` file while recovering the
 mapping, then remove the `.tmp` file before retrying.
 
-Block paints are internally handled by a [`Texture2DArray`][1], which
-is only available since recent times (e.g. [OpenGL 3][2]). This means
-we have some limitations here, as every texture in the array must be
-of the same dimension (512x512), type and the same mipmap levels.
-You achieve this with correct texture settings in unity.
+Block paints are internally handled by up to four banks of [`Texture2DArray`][1]
+textures. Each bank holds albedo, normal, and specular arrays, with a slice limit
+reported by the graphics device at runtime (typically 2,048). Extra banks are
+allocated only as needed. Slices must have the same dimensions (512x512 at full
+quality), format, and mipmap levels as their corresponding vanilla array. You
+achieve this with correct texture settings in Unity. On supported graphics APIs, block paint arrays must use
+matching filtering, wrapping, anisotropy, and mip bias.
+
+Multiple banks require the custom block paint shader. They increase GPU memory use;
+the mod logs estimates of total block paint texture-array storage and the additional
+storage over vanilla, based on the actual texture formats and mip levels. Log
+sizes use binary units labeled KB, MB, and GB, switching units at 500. These
+estimates exclude other textures and temporary allocations. For example, a full
+2,048-slice bank at 512x512 using BC1 albedo and BC3 normal and specular maps
+with full mipmaps uses about 1.67 GiB of VRAM. Two, three, or four full banks use
+about 3.33, 5.00, or 6.67 GiB respectively. Partially filled banks use less memory.
+Using more than 2,048 slices also increases vertex memory for other generated meshes.
 
 ![Unity texture settings](Screens/unity-paint-texture-settings.png)
 
@@ -280,19 +292,18 @@ leaving already exported files in place.
 
 ## Block paint shader
 
-On supported graphics APIs, block paint arrays must use matching filtering,
-wrapping, anisotropy, and mip bias.
-
 `Config/worldglobal.xml` enables the custom surface shader and selects the
 Metal-specific bundle on macOS. Set its `Enabled` property to `false` to keep the
 game's current block paint shader by default. In-game, `ct shader status` reports the
 selection, while `ct shader on`, `ct shader off`, and `ct shader toggle` switch it
 until the next world-global XML reload. Before exporting or replacing a loaded
 bundle, run `ct shader off` followed by `ct load shader` to release the cached
-bundle. After export, run `ct shader on`. Use `ct load shader [bundle?asset]` to
-reload the configured shader or temporarily select another shader asset for the
-current graphics API. The existing `ct shader reload` and `ct shader load` commands
-remain available.
+bundle. After export, run `ct shader on`. The shader cannot be disabled while
+multiple banks are active; reload the world with fewer textures before disabling it.
+Use `ct load shader [bundle?asset]` to reload the configured shader or temporarily
+select another shader asset for the current graphics API. Any replacement shader
+must support the bank properties and variants when multiple banks are in use. The
+existing `ct shader reload` and `ct shader load` commands remain available.
 
 Numeric shader properties can be configured globally on `opaque-texture-shader`:
 
@@ -347,6 +358,7 @@ world is reloaded.
 - Add commands to reload shader bundles and block-paint mosaics.
 - Persist block-paint mosaic texture overrides across atlas reloads.
 - Allow numeric block-paint shader properties to be configured in XML.
+- Support multiple block-paint texture banks (support up to 4096 slices).
 
 ### Version 0.9.0
 

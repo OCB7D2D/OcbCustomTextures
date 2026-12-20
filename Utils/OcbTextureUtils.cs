@@ -215,11 +215,26 @@ public static class OcbTextureUtils
             // Keep readable state same as original
             if (!array.isReadable) copy.Apply(false, true);
             copy.filterMode = array.filterMode;
-            if (!copy.name.Contains("extended_"))
+            copy.wrapModeU = array.wrapModeU;
+            copy.wrapModeV = array.wrapModeV;
+            copy.wrapModeW = array.wrapModeW;
+            copy.anisoLevel = array.anisoLevel;
+            copy.mipMapBias = array.mipMapBias;
+            if (!copy.name.StartsWith("extended_", StringComparison.Ordinal))
                 copy.name = "extended_" + array.name;
-            // Copy old textures to new copy (any better way?)
-            for (int i = 0; i < Mathf.Min(array.depth, size); i++)
-                cmd.CopyTexture(array, i, copy, i);
+            // Copy readable arrays before patches can modify the new array.
+            if (array.isReadable)
+            {
+                for (int i = 0; i < array.depth; i++)
+                    for (int mip = 0; mip < array.mipmapCount; mip++)
+                        copy.SetPixelData(array.GetPixelData<byte>(mip, i), mip, i);
+                copy.Apply(false, false);
+            }
+            else
+            {
+                for (int i = 0; i < array.depth; i++)
+                    cmd.CopyTexture(array, i, copy, i);
+            }
             // Optionally destroy the original object
             if (destroy) UnityEngine.Object.Destroy(array);
             // Return the copy
@@ -243,7 +258,7 @@ public static class OcbTextureUtils
 
     public static NativeArray<byte> GetPixelData(Texture src, int idx, int mip = 0)
     {
-        if (src is Texture2DArray arr) return arr.GetPixelData<byte>(idx, mip);
+        if (src is Texture2DArray arr) return arr.GetPixelData<byte>(mip, idx);
         else if (src is Texture2D tex) return tex.GetPixelData<byte>(mip);
         else throw new Exception("Ivalid texture type to get pixel data");
     }

@@ -57,14 +57,22 @@ internal static class PaintShader
             DynamicProperties props = OcbCustomTextures.GetDynamicProperties(element);
             if (props.Values.TryGetValue("Enabled", out string enabled))
             {
-                if (bool.TryParse(enabled, out bool parsed)) Enabled = parsed;
-                else Log.Error("[OcbCustomTextures] Invalid block paint shader Enabled value: {0}", enabled);
+                if (!bool.TryParse(enabled, out bool parsed))
+                    Log.Error("[OcbCustomTextures] Invalid block paint shader Enabled value: {0}", enabled);
+                else if (!parsed && PaintTextures.Ready && PaintTextures.BankCount > 1)
+                    Log.Error("[OcbCustomTextures] Cannot disable the block paint shader while multiple texture banks are active.");
+                else Enabled = parsed;
             }
             ShaderPath = GetPath(props, "Shader", ShaderPath);
             MetalShaderPath = GetPath(props, "MetalShader", MetalShaderPath);
             foreach (var property in props.Values)
             {
                 if (!property.Key.StartsWith("_", System.StringComparison.Ordinal)) continue;
+                if (property.Key == "_OcbBankSize")
+                {
+                    Log.Error("[OcbCustomTextures] Shader property _OcbBankSize is managed by the texture bank allocator.");
+                    continue;
+                }
                 if (!float.TryParse(property.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) ||
                     float.IsNaN(value) || float.IsInfinity(value))
                     Log.Error("[OcbCustomTextures] Invalid shader float {0}: {1}", property.Key, property.Value);
@@ -137,6 +145,24 @@ internal static class PaintShader
         return shader;
     }
 
+    internal static void RequireBankSupport()
+    {
+        if (!Enabled)
+            throw new System.InvalidOperationException("Multiple block paint texture banks require the custom block paint shader to be enabled.");
+        Shader shader = LoadConfiguredShader();
+        if (shader == null || shader.FindPropertyIndex("_OcbBankSize") < 0)
+            throw new System.InvalidOperationException("The configured block paint shader does not support texture banks; rebuild or select a compatible shader bundle.");
+        string[] names = { "_MainTex", "_BumpMap", "_MetallicGlossMap" };
+        for (int bank = 1; bank < 4; bank++)
+        {
+            if (!shader.keywordSpace.FindKeyword("OCB_BANKS_" + (bank + 1)).isValid)
+                throw new System.InvalidOperationException("The configured block paint shader is missing a texture bank variant.");
+            foreach (string name in names)
+                if (shader.FindPropertyIndex(name + bank) < 0)
+                    throw new System.InvalidOperationException("The configured block paint shader is missing texture bank property " + name + bank + ".");
+        }
+    }
+
     private static MaterialState GetMaterialState(Material material)
     {
         foreach (MaterialState state in MaterialStates)
@@ -207,6 +233,22 @@ internal static class PaintShader
         material.SetTexture("_MainTex", mesh.textureAtlas.diffuseTexture);
         material.SetTexture("_BumpMap", mesh.textureAtlas.normalTexture);
         material.SetTexture("_MetallicGlossMap", mesh.textureAtlas.specularTexture);
+        int count = PaintTextures.BankCount;
+        for (int i = 2; i <= 4; i++)
+            material.DisableKeyword("OCB_BANKS_" + i);
+        if (count > 1)
+        {
+            material.SetFloat("_OcbBankSize", PaintTextures.BankSize);
+            string[] names = { "_MainTex", "_BumpMap", "_MetallicGlossMap" };
+            Texture[] first = { mesh.textureAtlas.diffuseTexture, mesh.textureAtlas.normalTexture, mesh.textureAtlas.specularTexture };
+            for (int channel = 0; channel < names.Length; channel++)
+            {
+                Texture2DArray[] banks = PaintTextures.GetChannelBanks(first[channel] as Texture2DArray, channel);
+                for (int bank = 1; bank < banks.Length; bank++)
+                    material.SetTexture(names[channel] + bank, banks[bank]);
+            }
+            material.EnableKeyword("OCB_BANKS_" + count);
+        }
         if (material.HasProperty("_MaskTex"))
             material.SetTexture("_MaskTex", mesh.textureAtlas.maskTexture);
         if (material.HasProperty("_MaskBumpMapTex"))
@@ -225,8 +267,10 @@ internal static class PaintShader
         ready = true;
         Shader shader = Enabled ? LoadConfiguredShader() : null;
         if (Enabled && shader == null) return false;
+        if (PaintTextures.BankCount > 1) RequireBankSupport();
         SetMaterialShader(mesh, mesh.material, shader);
         SetMaterialShader(mesh, mesh.materialDistant, shader);
+        PaintTextures.ReleaseRetiredBanks(mesh);
         return true;
     }
 
@@ -243,6 +287,11 @@ internal static class PaintShader
 
     private static void SetEnabled(bool enabled)
     {
+        if (!enabled && PaintTextures.Ready && PaintTextures.BankCount > 1)
+        {
+            Log.Error("[OcbCustomTextures] Cannot disable the block paint shader while multiple texture banks are active.");
+            return;
+        }
         bool previous = Enabled;
         Enabled = enabled;
         if (!TryApply(GetPaintMesh(), out bool ready))

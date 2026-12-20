@@ -40,28 +40,43 @@ internal static class CustomTexturesReload
 
     private sealed class MosaicSnapshot : IDisposable
     {
+        private sealed class SliceCopy
+        {
+            internal Texture2DArray Bank;
+            internal Texture2DArray Copy;
+            internal int First;
+            internal int Count;
+        }
+
         private readonly Mosaic mosaic;
-        private readonly Texture2DArray[] arrays;
-        private readonly Texture2DArray[] copies = new Texture2DArray[3];
+        private readonly List<SliceCopy> slices = new List<SliceCopy>();
 
         internal MosaicSnapshot(TextureAtlas atlas, Mosaic mosaic)
         {
             this.mosaic = mosaic;
-            arrays = new[] { GetArray(atlas.diffuseTexture, mosaic),
-                GetArray(atlas.normalTexture, mosaic), GetArray(atlas.specularTexture, mosaic) };
             try
             {
                 using (new OcbTextureUtils.ResetQualitySettings())
-                    for (int channel = 0; channel < arrays.Length; channel++)
+                    for (int channel = 0; channel < 3; channel++)
                     {
-                        Texture2DArray source = arrays[channel];
-                        var copy = new Texture2DArray(source.width, source.height, mosaic.Count,
-                            source.graphicsFormat, TextureCreationFlags.MipChain, source.mipmapCount);
-                        copies[channel] = copy;
-                        copy.Apply(false, true);
-                        for (int slice = 0; slice < mosaic.Count; slice++)
-                            for (int mip = 0; mip < source.mipmapCount; mip++)
-                                Graphics.CopyTexture(source, mosaic.First + slice, mip, copy, slice, mip);
+                        Texture2DArray source = (channel == 0 ? atlas.diffuseTexture :
+                            channel == 1 ? atlas.normalTexture : atlas.specularTexture) as Texture2DArray;
+                        Texture2DArray[] banks = GetMosaicBanks(source, mosaic, channel);
+                        int firstBank = mosaic.First / PaintTextures.BankSize;
+                        int lastBank = (mosaic.First + mosaic.Count - 1) / PaintTextures.BankSize;
+                        for (int index = firstBank; index <= lastBank; index++)
+                        {
+                            Texture2DArray bank = banks[index];
+                            int first = Math.Max(mosaic.First - index * PaintTextures.BankSize, 0);
+                            int count = Math.Min(mosaic.First + mosaic.Count - index * PaintTextures.BankSize, bank.depth) - first;
+                            var copy = new Texture2DArray(bank.width, bank.height, count,
+                                bank.graphicsFormat, TextureCreationFlags.MipChain, bank.mipmapCount);
+                            slices.Add(new SliceCopy { Bank = bank, Copy = copy, First = first, Count = count });
+                            copy.Apply(false, true);
+                            for (int i = 0; i < count; i++)
+                                for (int mip = 0; mip < bank.mipmapCount; mip++)
+                                    Graphics.CopyTexture(bank, first + i, mip, copy, i, mip);
+                        }
                     }
             }
             catch { Dispose(); throw; }
@@ -70,16 +85,18 @@ internal static class CustomTexturesReload
         internal void Restore()
         {
             using (new OcbTextureUtils.ResetQualitySettings())
-                for (int channel = 0; channel < arrays.Length; channel++)
-                    for (int slice = 0; slice < mosaic.Count; slice++)
-                        for (int mip = 0; mip < arrays[channel].mipmapCount; mip++)
-                            Graphics.CopyTexture(copies[channel], slice, mip, arrays[channel], mosaic.First + slice, mip);
+                foreach (SliceCopy item in slices)
+                    for (int i = 0; i < item.Count; i++)
+                        for (int mip = 0; mip < item.Bank.mipmapCount; mip++)
+                            Graphics.CopyTexture(item.Copy, i, mip, item.Bank, item.First + i, mip);
+            PaintTexturePreviews.Refresh(mosaic.First, mosaic.Count);
         }
 
         public void Dispose()
         {
-            foreach (Texture2DArray copy in copies)
-                if (copy != null) UnityEngine.Object.Destroy(copy);
+            foreach (SliceCopy item in slices)
+                if (item.Copy != null) UnityEngine.Object.Destroy(item.Copy);
+            slices.Clear();
         }
     }
 
@@ -242,12 +259,12 @@ internal static class CustomTexturesReload
     internal static Mosaic GetMosaic(MeshDescription mesh, int index, bool byId = true)
     {
         UVRectTiling[] mapping = mesh.textureAtlas.uvMapping;
-        if (!(mesh.textureAtlas.diffuseTexture is Texture2DArray albedo) || mapping == null)
+        if (!(mesh.textureAtlas.diffuseTexture is Texture2DArray) || mapping == null || PaintTextures.SliceCount <= 0)
             throw new InvalidOperationException("Block paint texture atlas is unavailable.");
         if (byId && (index < 0 || index >= mapping.Length || string.IsNullOrEmpty(mapping[index].textureName)))
             throw new ArgumentException("Block paint texture ID is not mapped: " + index);
         int slice = byId ? mapping[index].index : index;
-        if (slice < 0 || slice >= albedo.depth)
+        if (slice < 0 || slice >= PaintTextures.SliceCount)
             throw new ArgumentException("Block paint texture slice is out of range: " + slice);
 
         var candidates = new List<Mosaic>();
@@ -256,13 +273,13 @@ internal static class CustomTexturesReload
             if (string.IsNullOrEmpty(uv.textureName)) continue;
             int width = Mathf.RoundToInt(uv.uv.width), height = Mathf.RoundToInt(uv.uv.height);
             if (width < 1 || height < 1 || Math.Abs(uv.uv.width - width) > 0.001f ||
-                Math.Abs(uv.uv.height - height) > 0.001f || (long)width * height > albedo.depth ||
-                uv.index < 0 || uv.index + (long)width * height > albedo.depth) continue;
+                Math.Abs(uv.uv.height - height) > 0.001f || (long)width * height > PaintTextures.SliceCount ||
+                uv.index < 0 || uv.index + (long)width * height > PaintTextures.SliceCount) continue;
             if (width * height > 1)
                 candidates.Add(new Mosaic { First = uv.index, Width = width, Height = height });
         }
         candidates.Sort((a, b) => b.Count.CompareTo(a.Count));
-        var occupied = new bool[albedo.depth];
+        var occupied = new bool[PaintTextures.SliceCount];
         foreach (Mosaic candidate in candidates)
         {
             bool overlap = false;
@@ -316,10 +333,11 @@ internal static class CustomTexturesReload
             {
                 ReloadMosaic(mesh, mosaic, configs);
                 PaintMosaicOverrides.ApplyMosaic(mesh, mosaic);
+                PaintTexturePreviews.Refresh(mosaic.First, mosaic.Count);
             }
             catch (Exception error)
             {
-                try { snapshot.Restore(); }
+                try { snapshot.Restore(); PaintTexturePreviews.Refresh(mosaic.First, mosaic.Count); }
                 catch (Exception restoreError)
                 {
                     throw new InvalidOperationException("Mosaic reload failed: " + error.Message +
@@ -332,19 +350,35 @@ internal static class CustomTexturesReload
         Log.Out("[OcbCustomTextures] Reloaded block paint texture ID {0} ({1} slices).", id, mosaic.Count);
     }
 
-    private static Texture2DArray GetArray(Texture texture, Mosaic mosaic)
+    private static Texture2DArray[] GetMosaicBanks(Texture2DArray array, Mosaic mosaic, int channel)
     {
-        if (!(texture is Texture2DArray array) || mosaic.First + mosaic.Count > array.depth ||
-            array.width != array.height)
+        int bankSize = PaintTextures.BankSize;
+        if (array == null || mosaic == null || mosaic.First < 0 || mosaic.Width < 1 || mosaic.Height < 1 ||
+            (long)mosaic.First + (long)mosaic.Width * mosaic.Height > PaintTextures.SliceCount || bankSize <= 0)
             throw new InvalidOperationException("Block paint texture array is not ready for the selected mosaic.");
-        return array;
+        Texture2DArray[] banks = PaintTextures.GetChannelBanks(array, channel);
+        int first = mosaic.First / bankSize;
+        int last = (mosaic.First + mosaic.Count - 1) / bankSize;
+        if (banks == null || banks.Length <= last || !ReferenceEquals(banks[0], array) || array.width != array.height)
+            throw new InvalidOperationException("Block paint texture banks are not ready for the selected mosaic.");
+        for (int i = first; i <= last; i++)
+        {
+            Texture2DArray bank = banks[i];
+            int lastLocal = Math.Min(bankSize - 1, mosaic.First + mosaic.Count - 1 - i * bankSize);
+            if (bank == null || bank.depth <= lastLocal || bank.width != array.width || bank.height != array.height ||
+                bank.format != array.format || bank.graphicsFormat != array.graphicsFormat ||
+                bank.mipmapCount != array.mipmapCount)
+                throw new InvalidOperationException("Block paint texture banks have inconsistent dimensions or formats.");
+        }
+        return banks;
     }
 
     private static void ReloadMosaic(MeshDescription mesh, Mosaic mosaic, List<TextureConfig> configs)
     {
-        Texture2DArray albedo = GetArray(mesh.textureAtlas.diffuseTexture, mosaic);
-        Texture2DArray normal = GetArray(mesh.textureAtlas.normalTexture, mosaic);
-        Texture2DArray specular = GetArray(mesh.textureAtlas.specularTexture, mosaic);
+        TextureAtlas atlas = mesh.textureAtlas;
+        GetMosaicBanks(atlas.diffuseTexture as Texture2DArray, mosaic, 0);
+        GetMosaicBanks(atlas.normalTexture as Texture2DArray, mosaic, 1);
+        GetMosaicBanks(atlas.specularTexture as Texture2DArray, mosaic, 2);
         var copies = new List<TextureCopy>();
         var temporary = new List<Texture>();
         var commands = new CommandBuffer();
@@ -355,9 +389,9 @@ internal static class CustomTexturesReload
                 {
                     int slice = config.tiling.index + i;
                     if (slice < mosaic.First || slice >= mosaic.First + mosaic.Count) continue;
-                    AddCopy(copies, temporary, albedo, slice, config.Albedo, i, "assets/defaultdiffuse.png");
-                    AddCopy(copies, temporary, normal, slice, config.Normal, i, "assets/defaultnormal.png");
-                    AddCopy(copies, temporary, specular, slice, config.Specular, i, "assets/defaultspecular.png");
+                    AddCopy(copies, temporary, atlas, 0, slice, config.Albedo, i, "assets/defaultdiffuse.png");
+                    AddCopy(copies, temporary, atlas, 1, slice, config.Normal, i, "assets/defaultnormal.png");
+                    AddCopy(copies, temporary, atlas, 2, slice, config.Specular, i, "assets/defaultspecular.png");
                 }
             using (new OcbTextureUtils.ResetQualitySettings())
             {
@@ -374,8 +408,9 @@ internal static class CustomTexturesReload
     }
 
     private static void AddCopy(List<TextureCopy> copies, List<Texture> temporary,
-        Texture2DArray destination, int slice, TextureAssetUrl source, int index, string fallback)
+        TextureAtlas atlas, int channel, int virtualSlice, TextureAssetUrl source, int index, string fallback)
     {
+        Texture2DArray destination = PaintTextures.GetSlice(atlas, channel, virtualSlice, out int slice);
         Texture texture = source != null
             ? OcbTextureUtils.LoadTexture(source.Path.BundlePath, source.Assets[index], out int sourceSlice)
             : OcbTextureUtils.LoadTexture(OcbCustomTextures.CommonBundle, fallback, out sourceSlice);
@@ -418,7 +453,10 @@ internal static class CustomTexturesReload
         if (asset.Path.IsBundle) throw new ArgumentException("Texture image must be a standalone PNG file.");
         asset.Assets = new[] { asset.Path.AssetName };
         RunMosaicTransaction(mesh.textureAtlas, new[] { mosaic }, () =>
-            ApplyMosaicImage(GetArray(target, mosaic), mosaic, channel, asset));
+        {
+            ApplyMosaicImage(target as Texture2DArray, mosaic, channel, asset);
+            PaintTexturePreviews.Refresh(mosaic.First, mosaic.Count);
+        });
         Log.Out("[OcbCustomTextures] Loaded {0} PNG for block paint texture ID {1}.",
             channel == 0 ? "albedo" : type, id);
     }
@@ -427,7 +465,8 @@ internal static class CustomTexturesReload
     /// <summary>Splits a complete mosaic image into square tiles and writes them to the proper channel banks.</summary>
     internal static void ApplyMosaicImage(Texture2DArray array, Mosaic mosaic, int channel, TextureAssetUrl asset)
     {
-        GetArray(array, mosaic);
+        Texture2DArray[] banks = GetMosaicBanks(array, mosaic, channel);
+        int bankSize = PaintTextures.BankSize;
         bool bc1 = array.format == TextureFormat.DXT1, bc3 = array.format == TextureFormat.DXT5;
         if (!bc1 && !bc3 && array.format != TextureFormat.RGBA32 && array.format != TextureFormat.RGB24)
             throw new NotSupportedException("Cannot encode an image for block paint texture format " + array.format + ".");
@@ -481,8 +520,12 @@ internal static class CustomTexturesReload
                     slice.Apply(false, !array.isReadable);
                 }
                 for (int i = 0; i < slices.Count; i++)
-                    for (int mip = 0; mip < array.mipmapCount; mip++)
-                        Graphics.CopyTexture(slices[i], 0, mip, array, mosaic.First + i, mip);
+                {
+                    int virtualSlice = mosaic.First + i;
+                    Texture2DArray bank = banks[virtualSlice / bankSize];
+                    for (int mip = 0; mip < bank.mipmapCount; mip++)
+                        Graphics.CopyTexture(slices[i], 0, mip, bank, virtualSlice % bankSize, mip);
+                }
             }
         }
         finally

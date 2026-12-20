@@ -78,6 +78,28 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         => ReferenceEquals(original, current) &&
             (ReferenceEquals(original, null) || original != null);
 
+    static Texture2DArray[] CapturePaintBanks(Texture texture, int channel)
+    {
+        if (!(texture is Texture2DArray array)) return new Texture2DArray[0];
+        if (!PaintTextures.Ready || GameManager.Instance == null || GameManager.Instance.World == null)
+            return new[] { array };
+        Texture2DArray[] banks = PaintTextures.GetChannelBanks(array, channel);
+        if (banks == null || banks.Length == 0 || !ReferenceEquals(banks[0], array))
+            throw new InvalidOperationException("Block paint texture banks are unavailable.");
+        foreach (Texture2DArray bank in banks)
+            if (bank == null) throw new InvalidOperationException("A block paint texture bank was destroyed.");
+        return banks;
+    }
+
+    static bool BanksUnchanged(Texture2DArray[] original, Texture texture, int channel)
+    {
+        Texture2DArray[] current = CapturePaintBanks(texture, channel);
+        if (original.Length != current.Length) return false;
+        for (int i = 0; i < original.Length; i++)
+            if (!TextureUnchanged(original[i], current[i])) return false;
+        return true;
+    }
+
     static bool HasTerrainTexture(Texture texture)
     {
         if (ReferenceEquals(texture, null)) return false;
@@ -86,7 +108,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         return true;
     }
 
-    static long CountPaintImages(TextureAtlas atlas)
+    static long CountPaintImages(TextureAtlas atlas, Texture2DArray[][] banks)
     {
         long total = 0;
         if (atlas is TextureAtlasTerrain terrain)
@@ -100,8 +122,9 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         Texture[] textures = { atlas.diffuseTexture, atlas.normalTexture, atlas.specularTexture };
         for (int channel = 0; channel < textures.Length; channel++)
         {
-            if (textures[channel] is Texture2DArray array)
-                total += (long)array.depth * (channel == 2 ? 4 : 1);
+            if (textures[channel] is Texture2DArray)
+                foreach (Texture2DArray bank in banks[channel])
+                    total += (long)bank.depth * (channel == 2 ? 4 : 1);
             else if (textures[channel] is Texture2D) total++;
         }
         return total;
@@ -122,10 +145,17 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         try
         {
             bool paint = name == "opaque";
+            Texture2DArray[][] banks;
+            int bankSize;
             long total;
             try
             {
-                total = paint ? CountPaintImages(atlas) : 0;
+                banks = paint ? new[] {
+                    CapturePaintBanks(albedo, 0), CapturePaintBanks(normal, 1), CapturePaintBanks(specular, 2)
+                } : null;
+                bankSize = paint && PaintTextures.Ready && PaintTextures.BankSize > 0
+                    ? PaintTextures.BankSize : 0;
+                total = paint ? CountPaintImages(atlas, banks) : 0;
             }
             catch (InvalidOperationException ex)
             {
@@ -133,7 +163,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                 yield break;
             }
             if (paint) Log.Out("[OcbCustomTextures] block paint dump: exporting {0} images", total);
-            dump = DumpMeshAtlas(mesh, name);
+            dump = DumpMeshAtlas(mesh, name, banks, bankSize);
             while (!CancelDump)
             {
                 if (!ReferenceEquals(DumpOwner, owner) || owner != GameManager.Instance)
@@ -146,7 +176,21 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                     Log.Warning("[OcbCustomTextures] {0} atlas changed; dump stopped after {1} images. Files already written remain.", name, count);
                     yield break;
                 }
-                if (!ReferenceEquals(GetMesh(name), mesh) || !ReferenceEquals(mesh.textureAtlas, atlas) ||
+                bool banksChanged;
+                try
+                {
+                    banksChanged = paint && (bankSize != (PaintTextures.Ready && PaintTextures.BankSize > 0
+                        ? PaintTextures.BankSize : 0) ||
+                        !BanksUnchanged(banks[0], atlas.diffuseTexture, 0) ||
+                        !BanksUnchanged(banks[1], atlas.normalTexture, 1) ||
+                        !BanksUnchanged(banks[2], atlas.specularTexture, 2));
+                }
+                catch (InvalidOperationException ex)
+                {
+                    Log.Warning("[OcbCustomTextures] {0} banks changed; dump stopped after {1} images: {2}", name, count, ex.Message);
+                    yield break;
+                }
+                if (banksChanged || !ReferenceEquals(GetMesh(name), mesh) || !ReferenceEquals(mesh.textureAtlas, atlas) ||
                     !TextureUnchanged(albedo, atlas.diffuseTexture) ||
                     !TextureUnchanged(normal, atlas.normalTexture) ||
                     !TextureUnchanged(specular, atlas.specularTexture) ||
@@ -206,7 +250,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         }
     }
 
-    static IEnumerator DumpMeshAtlas(MeshDescription mesh, string name)
+    static IEnumerator DumpMeshAtlas(MeshDescription mesh, string name, Texture2DArray[][] paintBanks, int bankSize)
     {
 
         var path = "export/" + name;
@@ -242,12 +286,15 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
 
         if (atlas.diffuseTexture is Texture2DArray albedo)
         {
-            for (int i = 0; i < albedo.depth; i++)
-            {
-                DumpTexure(string.Format("{0}/array.{1}.albedo.png", path, i),
-                    albedo, i, true);
-                yield return null;
-            }
+            Texture2DArray[] banks = paintBanks == null ? new[] { albedo } : paintBanks[0];
+            for (int b = 0; b < banks.Length; b++)
+                for (int i = 0; i < banks[b].depth; i++)
+                {
+                    int globalSlice = bankSize > 0 ? b * bankSize + i : i;
+                    DumpTexure(string.Format("{0}/array.{1}.albedo.png", path, globalSlice),
+                        banks[b], i, false);
+                    yield return null;
+                }
         }
         else if (atlas.diffuseTexture is Texture2D tex2d)
         {
@@ -261,14 +308,17 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
 
         if (atlas.normalTexture is Texture2DArray norm)
         {
-            for (int i = 0; i < norm.depth; i++)
-            {
-                var dst = string.Format("{0}/array.{1}.normal.png", path, i);
-                // Block paint atlas seems to not use unity normal packing!?
-                if (name == "opaque") DumpTexure(dst, norm, i, true, UnpackNormalPixels);
-                else DumpTexure(dst, norm, i, true);
-                yield return null;
-            }
+            Texture2DArray[] banks = paintBanks == null ? new[] { norm } : paintBanks[1];
+            for (int b = 0; b < banks.Length; b++)
+                for (int i = 0; i < banks[b].depth; i++)
+                {
+                    int globalSlice = bankSize > 0 ? b * bankSize + i : i;
+                    var dst = string.Format("{0}/array.{1}.normal.png", path, globalSlice);
+                    // Block paint atlas seems to not use unity normal packing!?
+                    if (name == "opaque") DumpTexure(dst, banks[b], i, true, UnpackNormalPixels);
+                    else DumpTexure(dst, banks[b], i, true);
+                    yield return null;
+                }
         }
         else if (atlas.normalTexture is Texture2D tex2d)
         {
@@ -283,27 +333,30 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
 
         if (atlas.specularTexture is Texture2DArray spec)
         {
-            for (int i = 0; i < spec.depth; i++)
+            Texture2DArray[] banks = paintBanks == null ? new[] { spec } : paintBanks[2];
+            for (int b = 0; b < banks.Length; b++)
+            for (int i = 0; i < banks[b].depth; i++)
             {
+                int globalSlice = bankSize > 0 ? b * bankSize + i : i;
                 if (name == "opaque")
                 {
                     DumpTexure(string.Format("{0}/array.{1}.metallic.png",
-                        path, i), spec, i, true, ExtractRedChannel);
+                        path, globalSlice), banks[b], i, true, ExtractRedChannel);
                     yield return null;
                     DumpTexure(string.Format("{0}/array.{1}.occlusion.png",
-                        path, i), spec, i, true, ExtractGreenChannel);
+                        path, globalSlice), banks[b], i, true, ExtractGreenChannel);
                     yield return null;
                     DumpTexure(string.Format("{0}/array.{1}.emission.png",
-                        path, i), spec, i, true, ExtractBlueChannel);
+                        path, globalSlice), banks[b], i, true, ExtractBlueChannel);
                     yield return null;
                     DumpTexure(string.Format("{0}/array.{1}.roughness.png",
-                        path, i), spec, i, true, ExtractAlphaChannel);
+                        path, globalSlice), banks[b], i, true, ExtractAlphaChannel);
                     yield return null;
                 }
                 else
                 {
                     DumpTexure(string.Format("{0}/array.{1}.specular.png",
-                        path, i), spec, i, true);
+                        path, globalSlice), banks[b], i, true);
                     yield return null;
                 }
             }
