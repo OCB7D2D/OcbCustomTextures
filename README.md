@@ -377,6 +377,10 @@ approximately every five seconds.
 If BC5, compute shaders, GPU readback, or the current converter bundle are
 unavailable, the original format is retained and a warning is logged.
 
+For near-mirror metals, shader-side mip smoothing is disabled by default. Set
+`_OcbGlossyNormalMipFloor` to `2` to soften reflections. Its initial value of `0`
+preserves the original normal-map sharpness.
+
 ## Block paint texture reloads
 
 In an active client world, `ct load texture <id>` reloads configured custom and
@@ -412,6 +416,7 @@ the world is reloaded.
 - Improve block-paint normal-map detail with BC5 at the same VRAM cost.
 - Smooth BC3 normal sources during BC5 conversion when supported.
 - Improve normal-map detail with mosaic-specific range remapping.
+- Smooth reflections on near-mirror metallic surfaces.
 
 ### Version 0.9.0
 

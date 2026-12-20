@@ -20,6 +20,7 @@ Shader "Ocb/Custom Textures/Opaque Standard"
 		[HideInInspector] _OcbNormalBC5 ("BC5 Block Paint Normals", Float) = 0
 		[HideInInspector] [NoScaleOffset] _OcbNormalRange ("Normal Range Lookup", 2D) = "black" {}
 		[HideInInspector] _OcbNormalRangeWidth ("Normal Range Lookup Width", Float) = 0
+		_OcbGlossyNormalMipFloor ("Glossy Metal Normal Minimum Mip", Float) = 0
 		_MaskTex ("Damage Overlay", 2D) = "white" {}
 		[NoScaleOffset] _MaskBumpMapTex ("Damage Normal", 2D) = "bump" {}
 		_Color ("Color", Color) = (1, 1, 1, 1)
@@ -85,6 +86,7 @@ Shader "Ocb/Custom Textures/Opaque Standard"
 		sampler2D _OcbNormalRange;
 		float4 _OcbNormalRange_TexelSize;
 		float _OcbNormalRangeWidth;
+		float _OcbGlossyNormalMipFloor;
 		float4 _MainTex_TexelSize;
 		float4 _BumpMap_TexelSize;
 		float4 _MetallicGlossMap_TexelSize;
@@ -343,11 +345,28 @@ Shader "Ocb/Custom Textures/Opaque Standard"
 		void OcbApplyMosaic(float2 uv, float2 dx, float2 dy, float slice, float4 info, float rowDirection, float columnDirection,
 			inout fixed4 albedo, inout float3 normal, inout fixed4 moer)
 		{
-			if (info.y * info.z > 1.0 && _OcbBankSize > 0.0)
+			bool mosaic = info.y * info.z > 1.0 && _OcbBankSize > 0.0;
+			if (mosaic)
 			{
 				albedo = OcbMosaicSample(uv, dx, dy, _MainTex_TexelSize.zw, info, slice, 0, 0, rowDirection, columnDirection);
-				normal = OcbUnpackNormal(OcbMosaicSample(uv, dx, dy, _BumpMap_TexelSize.zw, info, slice, 1, 0, rowDirection, columnDirection), slice);
 				moer = OcbMosaicSample(uv, dx, dy, _MetallicGlossMap_TexelSize.zw, info, slice, 2, 0, rowDirection, columnDirection);
+			}
+			float metallic = saturate(moer.r * _Metallic);
+			float smoothness = saturate((1.0 - GammaToLinearSpace(moer.aaa).r) * _Glossiness);
+			float glossy = smoothstep(0.8, 0.9, metallic) * smoothstep(0.99, 0.998, smoothness);
+			float mipFloor = max(_OcbGlossyNormalMipFloor, 0.0) * glossy;
+			if (mosaic)
+				normal = OcbUnpackNormal(OcbMosaicSample(uv, dx, dy, _BumpMap_TexelSize.zw, info, slice, 1, mipFloor, rowDirection, columnDirection), slice);
+			else if (mipFloor > 0.0 && _OcbBankSize > 0.0)
+			{
+				float2 size = max(_BumpMap_TexelSize.zw, 1.0);
+				float gradientLod = OcbLod(dx, dy, size);
+				if (mipFloor > OcbAnisoMinLod(dx, dy, size))
+				{
+					float mip = min(max(gradientLod, mipFloor), floor(log2(max(size.x, size.y))));
+					float bank = floor(slice / _OcbBankSize);
+					normal = OcbUnpackNormal(OcbLevelSample(float3(uv, slice - bank * _OcbBankSize), bank, mip, 1), slice);
+				}
 			}
 		}
 		#endif
@@ -467,7 +486,7 @@ Shader "Ocb/Custom Textures/Opaque Standard"
 				#else
 					float2 singleProjectionScale = IN.uv_MainTex;
 					#if !defined(SHADER_TARGET_SURFACE_ANALYSIS)
-						if (mosaicInfo.y * mosaicInfo.z > 1.0)
+						if (mosaicInfo.y * mosaicInfo.z > 1.0 || _OcbGlossyNormalMipFloor > 0.0)
 							singleProjectionScale = mosaicScale;
 					#endif
 					float3 coordX = float3(IN.worldPos.zy / singleProjectionScale * float2(axisSign.x, 1), IN.color.g);
