@@ -39,9 +39,9 @@ public static class OcbTextureDumper
     public static void DumpTexure(string path, Texture src, int idx = 0,
         bool linear = true, Func<Color[], Color[]> converter = null)
     {
-        if (src == null) return;
+        if (src == null) throw new InvalidOperationException("Texture to dump is missing or destroyed: " + path);
         Texture2D tex = TextureFromGPU(src, idx, linear);
-        if (tex == null) return;
+        if (tex == null) throw new InvalidOperationException("Texture readback failed: " + path);
         try
         {
             if (converter != null)

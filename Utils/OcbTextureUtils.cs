@@ -81,6 +81,7 @@ public static class OcbTextureUtils
             try
             {
                 Graphics.Blit(src, rt, idx, 0);
+                RenderTexture.active = rt;
                 tex = new Texture2D(src.width, src.height,
                     fmt, src.mipmapCount, TextureCreationFlags.MipChain);
                 tex.ReadPixels(new Rect(0, 0, src.width, src.height), 0, 0,

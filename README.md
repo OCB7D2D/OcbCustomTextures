@@ -238,6 +238,17 @@ See https://github.com/OCB7D2D/OcbCustomTexturesPlants for more info
 
 Custom terrain textures are provided by the [OcbMicroSplat core mod][7].
 
+## Texture atlas dumps
+
+Albedo exports use `.albedo.png` filenames.
+
+Use `ct dump <mesh>` (for example, `ct dump opaque`) to export atlas images to
+`export/<mesh>` under the game directory, overwriting matching files. The dump
+runs incrementally while the game continues, but may cause brief frame drops.
+Progress and completion are logged; block paint dumps include the image total
+and percentage. Only one dump can run at a time; `ct dump stop` cancels it,
+leaving already exported files in place.
+
 ## Block paint shader
 
 On supported graphics APIs, block paint arrays must use matching filtering,
@@ -265,6 +276,7 @@ projections.
 - Keep extended paint on items and across block, selection, prefab edits.
 - Prevent block-paint textures from exceeding graphics-device atlas limits.
 - Add a texture-array surface shader for block-paint textures.
+- Spread texture-atlas exports across frames to keep large dumps responsive.
 
 ### Version 0.9.0
 
