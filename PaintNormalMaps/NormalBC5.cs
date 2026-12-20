@@ -1,5 +1,6 @@
 using System;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
 
 /// <summary>
@@ -10,6 +11,7 @@ internal static class PaintNormalBC5
 {
     private const int BatchSize = 64;
     private static ComputeShader converter;
+    internal static ComputeShader Converter => converter;
 
     internal static bool IsAvailable()
     {
@@ -20,8 +22,13 @@ internal static class PaintNormalBC5
             return false;
         }
         converter = PaintShader.LoadNormalConverter();
-        if (converter != null) return true;
-        Log.Warning("[OcbCustomTextures] BC5 normal converter is unavailable; rebuild the block paint shader bundle. Keeping the original normal format.");
+        bool bilateral = PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Off &&
+            PaintNormalPipeline.Filter == PaintNormalPipeline.SmoothingFilter.Bilateral;
+        if (converter != null && converter.HasKernel("Encode2D") && converter.HasKernel("EncodeArray") &&
+            converter.HasKernel("DecodeMosaic2D") && converter.HasKernel("DecodeMosaicArray") &&
+            converter.HasKernel("EncodeMosaicTile") &&
+            (!bilateral || converter.HasKernel("EncodeMosaicBilateral"))) return true;
+        Log.Warning("[OcbCustomTextures] BC5 normal converter is unavailable or outdated; rebuild the block paint shader bundle. Keeping the original normal format.");
         return false;
     }
 
@@ -66,11 +73,13 @@ internal static class PaintNormalBC5
     internal static Texture2D ConvertPatch(Texture source, int sourceSlice,
         int width, int height, int mipCount, int sourceMipOffset)
     {
-        var staging = new Texture2D(width, height, TextureFormat.DXT5, mipCount > 1, true);
+        GraphicsFormat format = GraphicsFormatUtility.GetLinearFormat(source.graphicsFormat);
+        var staging = new Texture2D(width, height, format, mipCount,
+            mipCount > 1 ? TextureCreationFlags.MipChain : TextureCreationFlags.None);
         try
         {
             if (staging.mipmapCount < mipCount)
-                throw new InvalidOperationException("BC3 normal staging texture has too few mip levels.");
+                throw new InvalidOperationException("Normal staging texture has too few mip levels.");
             staging.Apply(false, true);
             for (int mip = 0; mip < mipCount; mip++)
                 Graphics.CopyTexture(source, sourceSlice, Math.Min(sourceMipOffset + mip, source.mipmapCount - 1), staging, 0, mip);
@@ -128,6 +137,7 @@ internal static class PaintNormalBC5
             converter.SetInt("FirstSlice", firstSlice);
             converter.SetInt("BlocksX", blocksX);
             converter.SetInt("BlocksY", blocksY);
+            converter.SetInt("OutputOffset", 0);
             converter.Dispatch(kernel, (blocksX + 7) / 8, (blocksY + 7) / 8, count);
             AsyncGPUReadbackRequest request = AsyncGPUReadback.Request(buffer);
             request.WaitForCompletion();

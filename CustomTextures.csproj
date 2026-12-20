@@ -48,6 +48,7 @@
     <Compile Include="TilingTools\**\*.cs" />
   </ItemGroup>
   <ItemGroup>
+    <Content Include="Config\painting.xml" />
     <Content Include="Config\worldglobal.xml" />
     <Content Include="ModInfo.xml" />
     <UpToDateCheckInput Include="ModInfo.xml" />

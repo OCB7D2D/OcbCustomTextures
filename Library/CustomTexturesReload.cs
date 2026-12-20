@@ -51,6 +51,8 @@ internal static class CustomTexturesReload
 
         private readonly Mosaic mosaic;
         private readonly List<SliceCopy> slices = new List<SliceCopy>();
+        private readonly Dictionary<PaintNormalSmoothing.Plan, bool[]> invalidation =
+            PaintNormalSmoothing.CaptureInvalidation();
 
         internal MosaicSnapshot(TextureAtlas atlas, Mosaic mosaic)
         {
@@ -90,6 +92,7 @@ internal static class CustomTexturesReload
                     for (int i = 0; i < item.Count; i++)
                         for (int mip = 0; mip < item.Bank.mipmapCount; mip++)
                             Graphics.CopyTexture(item.Copy, i, mip, item.Bank, item.First + i, mip);
+            PaintNormalSmoothing.RestoreInvalidation(invalidation);
             PaintTexturePreviews.Refresh(mosaic.First, mosaic.Count);
         }
 
@@ -346,11 +349,19 @@ internal static class CustomTexturesReload
         }
         using (var snapshot = new MosaicSnapshot(mesh.textureAtlas, mosaic))
         {
+            PaintNormalSmoothing.Plan smoothing = null;
             try
             {
-                ReloadMosaic(mesh, mosaic, configs);
+                smoothing = ReloadMosaic(mesh, mosaic, configs);
                 PaintMosaicOverrides.ApplyMosaic(mesh, mosaic);
+                if (smoothing != null && PaintNormalPipeline.Mode == PaintNormalPipeline.SmoothingMode.Immediate)
+                    PaintNormalSmoothing.RunImmediate(smoothing, mesh);
                 PaintTexturePreviews.Refresh(mosaic.First, mosaic.Count);
+                if (smoothing != null && PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Immediate)
+                {
+                    PaintNormalSmoothing.StartDeferred(smoothing, mesh);
+                    smoothing = null;
+                }
             }
             catch (Exception error)
             {
@@ -363,6 +374,7 @@ internal static class CustomTexturesReload
                 }
                 throw;
             }
+            finally { smoothing?.Dispose(); }
         }
         Log.Out("[OcbCustomTextures] Reloaded block paint texture ID {0} ({1} slices).", id, mosaic.Count);
     }
@@ -390,12 +402,23 @@ internal static class CustomTexturesReload
         return banks;
     }
 
-    private static void ReloadMosaic(MeshDescription mesh, Mosaic mosaic, List<TextureConfig> configs)
+    private static PaintNormalSmoothing.Plan ReloadMosaic(MeshDescription mesh, Mosaic mosaic, List<TextureConfig> configs)
     {
         TextureAtlas atlas = mesh.textureAtlas;
         GetMosaicBanks(atlas.diffuseTexture as Texture2DArray, mosaic, 0);
-        GetMosaicBanks(atlas.normalTexture as Texture2DArray, mosaic, 1);
+        var normalBanks = GetMosaicBanks(atlas.normalTexture as Texture2DArray, mosaic, 1);
         GetMosaicBanks(atlas.specularTexture as Texture2DArray, mosaic, 2);
+        if (configs.Count == 0) return null;
+        PaintNormalPipeline.Source[] normalSources = null;
+        if (normalBanks[0].format == TextureFormat.BC5 &&
+            PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Off &&
+            !PaintMosaicOverrides.HasNormalOverride(mosaic.First))
+        {
+            normalSources = new PaintNormalPipeline.Source[PaintTextures.SliceCount];
+            for (int i = 0; i < normalSources.Length; i++)
+                normalSources[i] = new PaintNormalPipeline.Source
+                    { Texture = normalBanks[i / PaintTextures.BankSize], Slice = i % PaintTextures.BankSize };
+        }
         var copies = new List<TextureCopy>();
         var temporary = new List<Texture>();
         var commands = new CommandBuffer();
@@ -406,10 +429,11 @@ internal static class CustomTexturesReload
                 {
                     int slice = config.tiling.index + i;
                     if (slice < mosaic.First || slice >= mosaic.First + mosaic.Count) continue;
-                    AddCopy(copies, temporary, atlas, 0, slice, config.Albedo, i, "assets/defaultdiffuse.png");
-                    AddCopy(copies, temporary, atlas, 1, slice, config.Normal, i, "assets/defaultnormal.png");
-                    AddCopy(copies, temporary, atlas, 2, slice, config.Specular, i, "assets/defaultspecular.png");
+                    AddCopy(copies, temporary, atlas, 0, slice, config.Albedo, i, "assets/defaultdiffuse.png", null);
+                    AddCopy(copies, temporary, atlas, 1, slice, config.Normal, i, "assets/defaultnormal.png", normalSources);
+                    AddCopy(copies, temporary, atlas, 2, slice, config.Specular, i, "assets/defaultspecular.png", null);
                 }
+            PaintNormalSmoothing.Invalidate(mosaic.First, mosaic.Count);
             using (new OcbTextureUtils.ResetQualitySettings())
             {
                 foreach (TextureCopy copy in copies)
@@ -421,6 +445,11 @@ internal static class CustomTexturesReload
                 }
                 Graphics.ExecuteCommandBuffer(commands);
             }
+            if (normalSources == null) return null;
+            var owned = new List<Texture>();
+            foreach (var source in normalSources)
+                if (temporary.Remove(source.Texture)) owned.Add(source.Texture);
+            return new PaintNormalSmoothing.Plan(normalSources, normalBanks, normalBanks[0], owned);
         }
         finally
         {
@@ -430,17 +459,21 @@ internal static class CustomTexturesReload
     }
 
     private static void AddCopy(List<TextureCopy> copies, List<Texture> temporary,
-        TextureAtlas atlas, int channel, int virtualSlice, TextureAssetUrl source, int index, string fallback)
+        TextureAtlas atlas, int channel, int virtualSlice, TextureAssetUrl source, int index, string fallback,
+        PaintNormalPipeline.Source[] normalSources)
     {
         Texture2DArray destination = PaintTextures.GetSlice(atlas, channel, virtualSlice, out int slice);
         Texture texture = source != null
             ? OcbTextureUtils.LoadTexture(source.Path.BundlePath, source.Assets[index], out int sourceSlice)
             : OcbTextureUtils.LoadTexture(OcbCustomTextures.CommonBundle, fallback, out sourceSlice);
         if (texture != null && source != null && !source.Path.IsBundle) temporary.Add(texture);
-        bool convert = channel == 1 && destination.format == TextureFormat.BC5 &&
-            texture != null && GraphicsFormatUtility.GetLinearFormat(texture.graphicsFormat) == GraphicsFormat.RGBA_DXT5_UNorm;
+        bool convert = channel == 1 && destination.format == TextureFormat.BC5 && texture != null &&
+            GraphicsFormatUtility.GetLinearFormat(texture.graphicsFormat) != GraphicsFormatUtility.GetLinearFormat(destination.graphicsFormat);
         OcbTextureUtils.ValidatePatchTextureSource(destination, slice, texture, sourceSlice,
             source != null ? source.Assets[index] : fallback, convert);
+        if (normalSources != null)
+            normalSources[virtualSlice] = new PaintNormalPipeline.Source
+                { Texture = texture, Slice = sourceSlice, MipOffset = OcbTextureUtils.GetMipMapOffset() };
         if (convert)
         {
             using (new OcbTextureUtils.ResetQualitySettings())
@@ -560,6 +593,7 @@ internal static class CustomTexturesReload
                         UnityEngine.Object.Destroy(slice);
                     }
                 }
+                if (channel == 1) PaintNormalSmoothing.Invalidate(mosaic.First, mosaic.Count);
                 for (int i = 0; i < slices.Count; i++)
                 {
                     int virtualSlice = mosaic.First + i;

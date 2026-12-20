@@ -129,6 +129,7 @@ public static class PaintTextures
 
     static void ParsePaintConfig(XElement root)
     {
+        PaintNormalSmoothing.Cancel();
         Ready = false;
         PaintShader.InvalidateMosaicLookup();
         PaintMosaicOverrides.Reset();
@@ -137,8 +138,27 @@ public static class PaintTextures
         UvMap.Clear();
         PaintsAdded = 0;
         PaintConfigs.Clear();
+        PaintNormalPipeline.Mode = PaintNormalPipeline.SmoothingMode.Deferred;
+        PaintNormalPipeline.Filter = PaintNormalPipeline.SmoothingFilter.Gaussian;
         foreach (XElement el in root.Elements())
         {
+            if (el.Name == "normal-smoothing")
+            {
+                string value = (string)el.Attribute("value");
+                if (!Enum.TryParse(value, true, out PaintNormalPipeline.SmoothingMode mode) ||
+                    !Enum.IsDefined(typeof(PaintNormalPipeline.SmoothingMode), mode))
+                    throw new InvalidOperationException("Invalid block paint normal smoothing mode: " + value + ". Use off, immediate, or deferred.");
+                string filterValue = (string)el.Attribute("filter");
+                if (filterValue != null)
+                {
+                    if (!Enum.TryParse(filterValue, true, out PaintNormalPipeline.SmoothingFilter filter) ||
+                        !Enum.IsDefined(typeof(PaintNormalPipeline.SmoothingFilter), filter))
+                        throw new InvalidOperationException("Invalid block paint normal smoothing filter: " + filterValue + ". Use gaussian or bilateral.");
+                    PaintNormalPipeline.Filter = filter;
+                }
+                PaintNormalPipeline.Mode = mode;
+                continue;
+            }
             if (el.Name != "opaque") continue;
             var props = OcbCustomTextures.GetDynamicProperties(el);
             var texture = new TextureConfig(el, props);
@@ -373,11 +393,20 @@ public static class PaintTextures
         PaintIdMappings.Save();
         // Patch textures right away
         // Re-Do when options change
-        PatchCustomPaints(activePaintIds.Count, totalPaints);
-        paintMappingAtlas = paintAtlas;
-        Ready = !isDedicatedServer;
-        PaintMosaicOverrides.ApplyIfReady();
-        PaintShader.ApplyIfReady();
+        PaintNormalSmoothing.Plan smoothing = PatchCustomPaints(activePaintIds.Count, totalPaints);
+        try
+        {
+            paintMappingAtlas = paintAtlas;
+            Ready = !isDedicatedServer;
+            PaintMosaicOverrides.ApplyIfReady();
+            PaintShader.ApplyIfReady();
+            if (smoothing != null)
+            {
+                PaintNormalSmoothing.StartDeferred(smoothing, paint);
+                smoothing = null;
+            }
+        }
+        finally { smoothing?.Dispose(); }
     }
 
     /// <summary>Suspends asynchronous normal work and clears world-scoped atlas state before teardown.</summary>
@@ -386,6 +415,7 @@ public static class PaintTextures
     {
         private static void Prefix()
         {
+            PaintNormalSmoothing.Cancel();
             Ready = false;
             PaintMosaicOverrides.Reset();
             PaintUvMappings.Clear();
@@ -462,9 +492,10 @@ public static class PaintTextures
     // to the GPU, although overhead for it should be minimal.
     // ####################################################################
 
-    private static void PatchCustomPaints(int addedPaints, int totalPaints)
+    private static PaintNormalSmoothing.Plan PatchCustomPaints(int addedPaints, int totalPaints)
     {
-        if (GameManager.IsDedicatedServer) return;
+        if (GameManager.IsDedicatedServer) return null;
+        PaintNormalSmoothing.Cancel();
         var paint = MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
         // ToDo: Resize UvMapping in once go here!?
         if (paint == null) throw new Exception("MESH MISSING");
@@ -478,17 +509,26 @@ public static class PaintTextures
             throw new Exception("Specular not a texture2Darray!");
         var cmds = new CommandBuffer();
         var temporaryTextures = new List<Texture>();
+        var normalOwned = new List<Texture>();
         Texture2DArray[] albedoBanks = null, normalBanks = null, specularBanks = null;
-        bool installed = false;
+        PaintNormalSmoothing.Plan smoothing = null;
+        bool installed = false, completed = false;
         try
         {
             albedoBanks = ApplyAlbedoTextures(albedo2Darr, cmds, temporaryTextures);
-            normalBanks = ApplyNormalTextures(norm2Darr, cmds, temporaryTextures);
-            specularBanks = ApplySpecularTexture(spec2Darr, cmds, temporaryTextures);
             using (ResetQualitySettings reset = new ResetQualitySettings())
             {
+                if (norm2Darr.format == TextureFormat.DXT5 && PaintNormalBC5.IsAvailable())
+                {
+                    var sources = LoadNormalSources(norm2Darr, normalOwned);
+                    normalBanks = PaintNormalPipeline.Convert(norm2Darr, sources, BankSize);
+                    smoothing = new PaintNormalSmoothing.Plan(sources, normalBanks, norm2Darr, normalOwned);
+                    if (PaintNormalPipeline.Mode == PaintNormalPipeline.SmoothingMode.Immediate)
+                        PaintNormalSmoothing.RunImmediate(smoothing, paint);
+                }
+                else normalBanks = ApplyNormalTextures(norm2Darr, cmds, temporaryTextures);
+                specularBanks = ApplySpecularTexture(spec2Darr, cmds, temporaryTextures);
                 Graphics.ExecuteCommandBuffer(cmds);
-                normalBanks = ConvertNormalBanks(norm2Darr, normalBanks);
             }
 
             long albedoBytes = 0, normalBytes = 0, moerBytes = 0;
@@ -533,7 +573,8 @@ public static class PaintTextures
             #if DEBUG
             Log.Out("[OcbCustomTextures] Set albedo: {0}", paint.TexDiffuse);
             #endif
-            OcbCustomTextures.ReleaseTexture(norm2Darr, normalBanks[0]);
+            if (smoothing == null) OcbCustomTextures.ReleaseTexture(norm2Darr, normalBanks[0]);
+            else smoothing.ReleaseOriginal = true;
             #if DEBUG
             Log.Out("[OcbCustomTextures] Set normal: {0}", paint.TexNormal);
             #endif
@@ -542,6 +583,13 @@ public static class PaintTextures
             Log.Out("[OcbCustomTextures] Set MOER: {0}", paint.TexSpecular);
             #endif
             paint.ReloadTextureArrays(false);
+            if (smoothing != null && PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Deferred)
+            {
+                smoothing.Dispose();
+                smoothing = null;
+            }
+            completed = true;
+            return smoothing;
         }
         finally
         {
@@ -550,12 +598,17 @@ public static class PaintTextures
                 UnityEngine.Object.Destroy(texture);
             if (!installed)
             {
+                if (smoothing != null) smoothing.Dispose();
+                else foreach (Texture texture in normalOwned) UnityEngine.Object.Destroy(texture);
                 DestroyBanks(albedo2Darr, albedoBanks);
                 DestroyBanks(norm2Darr, normalBanks);
                 DestroyBanks(spec2Darr, specularBanks);
             }
             else
+            {
+                if (!completed) smoothing?.Dispose();
                 MissingPaintTexture.Release();
+            }
         }
     }
 
@@ -723,18 +776,29 @@ public static class PaintTextures
         {
             var cmds = new CommandBuffer();
             var temporaryTextures = new List<Texture>();
+            var normalOwned = new List<Texture>();
             Texture2DArray[] banks = null, previous = null;
+            PaintNormalSmoothing.Plan smoothing = null;
             bool installed = false;
             try
             {
-                banks = apply(texture, cmds, temporaryTextures);
+                if (channelIndex == 1) PaintNormalSmoothing.Cancel();
+                if (channelIndex == 1 && texture.format == TextureFormat.DXT5 && PaintNormalBC5.IsAvailable())
+                {
+                    var sources = LoadNormalSources(texture, normalOwned);
+                    banks = PaintNormalPipeline.Convert(texture, sources, BankSize);
+                    smoothing = new PaintNormalSmoothing.Plan(sources, banks, texture, normalOwned);
+                    if (PaintNormalPipeline.Mode == PaintNormalPipeline.SmoothingMode.Immediate)
+                        PaintNormalSmoothing.RunImmediate(smoothing, MeshDescription.meshes[MeshDescription.MESH_OPAQUE]);
+                }
+                else banks = apply(texture, cmds, temporaryTextures);
                 Graphics.ExecuteCommandBuffer(cmds);
-                if (channelIndex == 1) banks = ConvertNormalBanks(texture, banks);
                 bool estimated = TryGetTextureArrayUsageBytes(
                     texture, banks, out long totalBytes, out long addedBytes);
                 previous = ReplaceExtraBanks(channelIndex, banks);
                 PaintMosaicOverrides.ApplyChannel(banks[0], channel);
-                OcbCustomTextures.ReleaseTexture(texture, banks[0]);
+                if (smoothing == null) OcbCustomTextures.ReleaseTexture(texture, banks[0]);
+                else smoothing.ReleaseOriginal = true;
                 RetireExtraBanks(previous);
                 installed = true;
                 if (!estimated)
@@ -749,6 +813,13 @@ public static class PaintTextures
                         channel, toReadableSize(totalBytes));
                 }
                 Log.Out("[OcbCustomTextures] Patched: {0} ({1} banks)", banks[0], banks.Length);
+                if (smoothing != null)
+                {
+                    if (PaintNormalPipeline.Mode == PaintNormalPipeline.SmoothingMode.Deferred)
+                        PaintNormalSmoothing.StartDeferred(smoothing, MeshDescription.meshes[MeshDescription.MESH_OPAQUE]);
+                    else smoothing.Dispose();
+                    smoothing = null;
+                }
                 return banks[0];
             }
             finally
@@ -756,6 +827,8 @@ public static class PaintTextures
                 cmds.Release();
                 foreach (Texture temporaryTexture in temporaryTextures)
                     UnityEngine.Object.Destroy(temporaryTexture);
+                if (smoothing != null) smoothing.Dispose();
+                else if (!installed) foreach (Texture owned in normalOwned) UnityEngine.Object.Destroy(owned);
                 if (!installed)
                 {
                     if (previous != null) ReplaceExtraBanks(channelIndex, previous);
@@ -780,19 +853,34 @@ public static class PaintTextures
         => ApplyTextures(texture, cmds, temporaryTextures, x => x.Normal,
             "assets/defaultnormal.png", false);
 
-    static Texture2DArray[] ConvertNormalBanks(Texture2DArray original, Texture2DArray[] banks)
+    static PaintNormalPipeline.Source[] LoadNormalSources(Texture2DArray original, List<Texture> owned)
     {
-        foreach (Texture2DArray bank in banks)
-            if (bank.format != TextureFormat.DXT5)
-            {
-                Log.Warning("[OcbCustomTextures] Cannot convert block paint normal format {0} to BC5; keeping the original format.", bank.format);
-                return banks;
-            }
-        if (!PaintNormalBC5.IsAvailable()) return banks;
-        Texture2DArray[] converted = PaintNormalBC5.ConvertBanks(banks);
-        DestroyBanks(original, banks);
-        Log.Out("[OcbCustomTextures] Converted block paint normal texture banks from BC3 to BC5 without smoothing.");
-        return converted;
+        if (BankSize <= 0 || original.depth != builtinPaints || SliceCount > (long)BankSize * MaxBanks)
+            throw new InvalidOperationException("Block paint normal array depth or device bank capacity is invalid.");
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var sources = new PaintNormalPipeline.Source[SliceCount];
+        for (int i = 0; i < original.depth; i++)
+            sources[i] = new PaintNormalPipeline.Source { Texture = original, Slice = i };
+        int offset = GetMipMapOffset();
+        foreach (TextureConfig config in PaintConfigs.Values)
+            for (int i = 0; i < config.Length; i++)
+                SetNormalSource(sources, owned, config.tiling.index + i, config.Normal, i, offset);
+        if (MissingPaintTexture.IsRequired)
+            SetNormalSource(sources, owned, builtinPaints + PaintsAdded - 1, null, 0, offset);
+        timer.Stop();
+        Log.Out("[OcbCustomTextures] Loaded block paint normal sources: {0} slices, {1} ms.", sources.Length, timer.ElapsedMilliseconds);
+        return sources;
+    }
+
+    static void SetNormalSource(PaintNormalPipeline.Source[] sources, List<Texture> owned,
+        int slice, TextureAssetUrl source, int index, int mipOffset)
+    {
+        Texture texture = source != null ? LoadTexture(source.Path.BundlePath, source.Assets[index], out int sourceSlice)
+            : LoadTexture(OcbCustomTextures.CommonBundle, "assets/defaultnormal.png", out sourceSlice);
+        if (texture != null && source != null && !source.Path.IsBundle) owned.Add(texture);
+        if (slice < 0 || slice >= sources.Length || texture == null)
+            throw new InvalidOperationException("Missing or invalid block paint normal source for slice " + slice + ".");
+        sources[slice] = new PaintNormalPipeline.Source { Texture = texture, Slice = sourceSlice, MipOffset = mipOffset };
     }
 
     static Texture2DArray[] ApplySpecularTexture(Texture2DArray texture,

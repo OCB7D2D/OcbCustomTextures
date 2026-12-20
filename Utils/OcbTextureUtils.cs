@@ -288,10 +288,10 @@ public static class OcbTextureUtils
             throw new InvalidOperationException("Invalid block paint destination slice " + slice + ".");
         if (texture == null)
             throw new InvalidOperationException("Missing block paint texture source" + source + " for slice " + slice + ".");
-        bool compatible = GraphicsFormatUtility.GetLinearFormat(texture.graphicsFormat) ==
-            GraphicsFormatUtility.GetLinearFormat(destination.graphicsFormat);
+        GraphicsFormat sourceFormat = GraphicsFormatUtility.GetLinearFormat(texture.graphicsFormat);
+        bool compatible = sourceFormat == GraphicsFormatUtility.GetLinearFormat(destination.graphicsFormat);
         if (convertNormal && destination.format == TextureFormat.BC5 &&
-            GraphicsFormatUtility.GetLinearFormat(texture.graphicsFormat) == GraphicsFormat.RGBA_DXT5_UNorm)
+            SystemInfo.IsFormatSupported(sourceFormat, FormatUsage.Sample))
             compatible = true;
         if (offset < 0 || offset >= texture.mipmapCount ||
             (texture is Texture2DArray array && (sourceSlice < 0 || sourceSlice >= array.depth)) ||

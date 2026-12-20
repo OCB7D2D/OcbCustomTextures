@@ -48,8 +48,10 @@ Block paints are internally handled by up to four banks of [`Texture2DArray`][1]
 textures. Each bank holds albedo, normal, and specular arrays, with a slice limit
 reported by the graphics device at runtime (typically 2,048). Extra banks are
 allocated only as needed. Slices must have the same dimensions (512x512 at full
-quality), format, and mipmap levels as their corresponding vanilla array. You
-achieve this with correct texture settings in Unity. On supported graphics APIs, block paint arrays must use
+quality) and mipmap levels as their corresponding vanilla array. Albedo and
+specular formats must match the vanilla arrays; normal sources can also use other
+GPU-sampleable formats when BC5 conversion is available. You achieve the required
+settings in Unity. On supported graphics APIs, block paint arrays must use
 matching filtering, wrapping, anisotropy, and mip bias.
 
 Multiple banks require the custom block paint shader. They increase GPU memory use;
@@ -69,6 +71,10 @@ Make sure exported textures are in the following texture formats (512x512):
 - Albedo in DXT1 (BC1) => RBG 565 format (no alpha channel)
 - Normals in DXTnm => using green (6 bit) and alpha (8 bit) channel
 - "Specular" (MOER) in DXT5 (BC3) => RGBA 5658 format (4 channel texture)
+
+With BC5 conversion enabled, normal sources may instead use formats such as BC7,
+provided their sampled normal X is red multiplied by alpha and Y is green. If BC5
+conversion is unavailable, normals must match the vanilla BC3 array format.
 
 Note: In case you are supplying a texture for "specular" with a fully
 opaque alpha channel, unity may decide to use DXT1 (BC1) as the proper
@@ -334,10 +340,37 @@ compresses the two normal-map components in separate channels, preserving finer
 normal detail for lighting than BC3's color-oriented encoding. Conversion cannot
 recover detail already lost by a BC3 source.
 
-When BC5, compute shaders, and GPU readback are supported, block-paint normal
-arrays are converted from BC3 to BC5 without smoothing. Otherwise the original
-format is retained and a warning is logged. The shader bundle must include the
-BC5 converter.
+When supported, block paint normal sources are converted directly to BC5; BC3 sources
+are lightly smoothed across whole mosaics, while other source formats are not
+smoothed. Configure `normal-smoothing` in `Config/painting.xml` as
+`deferred` (the default), `immediate`, or `off`. The built-in filter default is
+`gaussian`, but this mod's configuration selects the edge-preserving `bilateral`
+filter:
+
+```xml
+<configs><prepend xpath="/paints">
+	<normal-smoothing value="deferred" filter="bilateral"/>
+</prepend></configs>
+```
+
+A later `normal-smoothing` entry can override the mode and, if specified, the filter.
+Set `filter="gaussian"` to use the faster original filter instead.
+
+The bilateral filter compares normal directions across a 7×7 neighborhood and
+renormalizes the result before BC5 encoding. It uses floating-point intermediate
+values, but cannot recover detail already lost to BC3; BC5 output is still
+quantized. It requires the updated shader bundle and more GPU work than Gaussian.
+If bilateral smoothing is enabled with an outdated bundle, the original normal
+format is retained and a warning is logged.
+
+Immediate smoothing adds to loading time. Deferred smoothing first displays the
+unsmoothed BC5 textures and processes them incrementally afterward; it adds GPU
+work, may cause frame-time spikes, and can visibly change reflections. Reload the
+world after changing the mode. Deferred smoothing logs progress approximately every
+five seconds. The log also reports source loading, initial conversion, and smoothing
+elapsed time and main-thread time. If BC5, compute shaders, GPU
+readback, or the current converter bundle are unavailable, the original format is
+retained and a warning is logged.
 
 ## Block paint texture reloads
 
@@ -372,6 +405,7 @@ the world is reloaded.
 - Support multiple block-paint texture banks (support up to 4096 slices).
 - Improve filtering across block-paint mosaic boundaries.
 - Improve block-paint normal-map detail with BC5 at the same VRAM cost.
+- Smooth BC3 normal sources during BC5 conversion when supported.
 
 ### Version 0.9.0
 
