@@ -368,6 +368,43 @@ With a compatible shader and converter bundle, BC5 normal maps use improved
 precision across each mosaic. This reduces compression artifacts but cannot
 restore lost source detail. Older bundles fall back to ordinary BC5 with a warning.
 
+A stronger treatment can be enabled on an individual custom block paint:
+
+```xml
+<configs><append xpath="/paints/opaque[@id='CK_Metal_62']">
+	<property name="NormalBlur" value="15.14"/>
+	<property name="NormalStrength" value="0.25"/>
+</append></configs>
+```
+
+The example requires the named custom paint to be installed. For an existing
+texture, add a numeric texture ID from `ct uvs opaque` without replacing its images:
+
+```xml
+<configs><append xpath="/paints">
+	<opaque id="65">
+		<property name="NormalBlur" value="15.14"/>
+		<property name="NormalStrength" value="0.25"/>
+	</opaque>
+</append></configs>
+```
+
+The properties can also be added to an `<opaque>` entry that replaces a texture.
+Each mosaic may have only one treatment. `NormalBlur` is the Gaussian standard
+deviation in pixels at 512 pixels per tile, from 0 to 32; it scales with texture
+quality. `NormalStrength` is from 0 to 1 and scales normal variation around the
+whole mosaic's average direction. Zero makes the mosaic flat, while one retains
+all variation. Either property may be omitted; their defaults are 0 and 1,
+respectively. No treatments are enabled by default. Existing
+`<opaque-normal-treatment>` entries remain supported.
+
+The treatment runs after the configured BC3 smoothing, filters across mosaic
+boundaries, and regenerates all mip levels before range-remapped BC5 compression.
+It also applies to whole-mosaic normal overrides. It is independent of the global
+smoothing mode and can visibly remove intended surface detail. A current shader
+bundle with the treatment kernels is required; configured treatments fail explicitly
+when range-remapped BC5 or the updated converter is unavailable.
+
 Immediate processing adds to loading time. Deferred processing first displays
 ordinary unsmoothed BC5 textures and updates complete mosaics incrementally; it
 adds GPU work, may cause frame-time spikes, and can visibly change reflections.
@@ -417,6 +454,7 @@ the world is reloaded.
 - Smooth BC3 normal sources during BC5 conversion when supported.
 - Improve normal-map detail with mosaic-specific range remapping.
 - Smooth reflections on near-mirror metallic surfaces.
+- Add optional per-mosaic normal blur and strength controls.
 
 ### Version 0.9.0
 

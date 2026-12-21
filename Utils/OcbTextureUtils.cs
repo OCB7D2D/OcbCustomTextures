@@ -279,6 +279,7 @@ public static class OcbTextureUtils
         else Log.Error("[OcbCustomTextures] Invalid texture type to apply pixels");
     }
 
+    // Reject invalid source slices, formats, or mip dimensions before patching the atlas.
     internal static void ValidatePatchTextureSource(Texture2DArray destination, int slice,
         Texture texture, int sourceSlice, string sourceName = null, bool convertNormal = false)
     {

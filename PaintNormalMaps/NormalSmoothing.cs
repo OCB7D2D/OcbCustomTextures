@@ -287,6 +287,8 @@ internal static class PaintNormalSmoothing
                                     }
                                     var data = request.GetData<byte>();
                                     int bytes = checked(blocks * 16);
+                                    if (data.Length != checked(bytes * smoothCount))
+                                        throw new InvalidOperationException("BC5 normal smoothing readback returned an invalid data size.");
                                     output = 0;
                                     for (int i = 0; i < group.Count; i++)
                                         if (outputs[i] != null)

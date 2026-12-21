@@ -8,6 +8,11 @@
 #pragma kernel ReduceRange SOURCE_MOSAIC
 #pragma kernel EncodeRangeTile SOURCE_MOSAIC
 #pragma kernel EncodeRangeArray SOURCE_ARRAY
+#pragma kernel BlurNormalHorizontal SOURCE_MOSAIC
+#pragma kernel BlurNormalVertical SOURCE_MOSAIC
+#pragma kernel ReduceNormalMean SOURCE_MOSAIC
+#pragma kernel ApplyNormalStrength SOURCE_MOSAIC
+#pragma kernel DownsampleNormal SOURCE_MOSAIC
 
 #if defined(SOURCE_ARRAY)
 Texture2DArray<float4> Source;
@@ -28,6 +33,13 @@ uint MosaicColumns, MosaicRows, TileIndex;
 uint FilterMode, PixelCount, ReductionWidth;
 float Smoothing;
 float4 NormalRange;
+RWStructuredBuffer<float4> BlurVectors;
+RWStructuredBuffer<float2> PreviousPixels;
+RWStructuredBuffer<float2> MeanPartials;
+StructuredBuffer<float> BlurWeights;
+uint BlurRadius, InputWidth, InputHeight;
+float2 NormalMean;
+float NormalStrength;
 groupshared float2 RangeMinima[64];
 groupshared float2 RangeMaxima[64];
 
@@ -257,6 +269,91 @@ void PrepareRangeTile(uint3 id : SV_DispatchThreadID)
     else if (FilterMode == 2) value = BilateralNormal(pos, size, saturate(Smoothing));
     else value = ReadMosaic(pos, size);
     PreparedPixels[pos.y * size.x + pos.x] = saturate(value);
+#endif
+}
+
+[numthreads(8, 8, 1)]
+void BlurNormalHorizontal(uint3 id : SV_DispatchThreadID)
+{
+#if defined(SOURCE_MOSAIC)
+    int2 size = int2(Width * MosaicColumns, Height * MosaicRows);
+    if (id.x >= (uint)size.x || id.y >= (uint)size.y) return;
+    float3 sum = 0;
+    [loop] for (int x = -(int)BlurRadius; x <= (int)BlurRadius; x++)
+    {
+        int px = (int)id.x + x;
+        while (px < 0) px += size.x;
+        while (px >= size.x) px -= size.x;
+        sum += DecodeNormal(PreparedPixels[id.y * (uint)size.x + (uint)px]) * BlurWeights[abs(x)];
+    }
+    BlurVectors[id.y * (uint)size.x + id.x] = float4(sum, 0);
+#endif
+}
+
+[numthreads(8, 8, 1)]
+void BlurNormalVertical(uint3 id : SV_DispatchThreadID)
+{
+#if defined(SOURCE_MOSAIC)
+    int2 size = int2(Width * MosaicColumns, Height * MosaicRows);
+    if (id.x >= (uint)size.x || id.y >= (uint)size.y) return;
+    float3 sum = 0;
+    [loop] for (int y = -(int)BlurRadius; y <= (int)BlurRadius; y++)
+    {
+        int py = (int)id.y + y;
+        while (py < 0) py += size.y;
+        while (py >= size.y) py -= size.y;
+        sum += BlurVectors[(uint)py * (uint)size.x + id.x].xyz * BlurWeights[abs(y)];
+    }
+    float3 normal = sum * rsqrt(max(dot(sum, sum), 1e-8));
+    PreparedPixels[id.y * (uint)size.x + id.x] = saturate(normal.xy * 0.5 + 0.5);
+#endif
+}
+
+[numthreads(64, 1, 1)]
+void ReduceNormalMean(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex)
+{
+#if defined(SOURCE_MOSAIC)
+    uint pixel = id.x + id.y * ReductionWidth;
+    RangeMinima[index] = pixel < PixelCount ? PreparedPixels[pixel] : 0;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint stride = 32; stride > 0; stride >>= 1)
+    {
+        if (index < stride) RangeMinima[index] += RangeMinima[index + stride];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (index == 0) MeanPartials[group.x + group.y * (ReductionWidth / 64)] = RangeMinima[0];
+#endif
+}
+
+[numthreads(64, 1, 1)]
+void ApplyNormalStrength(uint3 id : SV_DispatchThreadID)
+{
+#if defined(SOURCE_MOSAIC)
+    uint pixel = id.x + id.y * ReductionWidth;
+    if (pixel < PixelCount)
+        PreparedPixels[pixel] = lerp(NormalMean, PreparedPixels[pixel], NormalStrength);
+#endif
+}
+
+[numthreads(8, 8, 1)]
+void DownsampleNormal(uint3 id : SV_DispatchThreadID)
+{
+#if defined(SOURCE_MOSAIC)
+    if (id.x >= Width || id.y >= Height) return;
+    uint2 outputOrigin = MosaicTileOrigin();
+    uint2 inputOrigin = uint2((TileIndex % MosaicColumns) * InputWidth,
+        (MosaicRows - 1 - TileIndex / MosaicColumns) * InputHeight);
+    uint inputStride = InputWidth * MosaicColumns;
+    float3 sum = 0;
+    [unroll] for (uint y = 0; y < 2; y++)
+        [unroll] for (uint x = 0; x < 2; x++)
+        {
+            uint2 pos = inputOrigin + min(id.xy * 2 + uint2(x, y), uint2(InputWidth - 1, InputHeight - 1));
+            sum += DecodeNormal(PreviousPixels[pos.y * inputStride + pos.x]);
+        }
+    float3 normal = sum * rsqrt(max(dot(sum, sum), 1e-8));
+    uint2 outputPos = outputOrigin + id.xy;
+    PreparedPixels[outputPos.y * (Width * MosaicColumns) + outputPos.x] = saturate(normal.xy * 0.5 + 0.5);
 #endif
 }
 

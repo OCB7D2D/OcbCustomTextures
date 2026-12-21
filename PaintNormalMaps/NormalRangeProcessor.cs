@@ -76,6 +76,7 @@ internal static class PaintNormalRangeProcessor
         ComputeBuffer pixels = null;
         var stages = new List<Texture2D>();
         var outputs = new Texture2D[group.Count];
+        PaintNormalTreatment.Settings treatment = PaintNormalTreatment.Get(group.First);
         using (var bounds = new ComputeBuffer(4, 4))
         {
             bounds.SetData(new uint[] { 0x3f800000, 0x3f800000, 0, 0 });
@@ -87,11 +88,6 @@ internal static class PaintNormalRangeProcessor
                     int width = Math.Max(1, plan.Original.width >> mip);
                     int height = Math.Max(1, plan.Original.height >> mip);
                     int count = checked(width * height * group.Count);
-                    if (pixels == null)
-                    {
-                        pixels = new ComputeBuffer(count, 8);
-                        raw.Add(pixels);
-                    }
                     var filtered = new ComputeBuffer(count, 8);
                     prepared.Add(filtered);
                     using (new OcbTextureUtils.ResetQualitySettings())
@@ -100,31 +96,62 @@ internal static class PaintNormalRangeProcessor
                         shader.SetInt("Height", height);
                         shader.SetInt("MosaicColumns", group.Width);
                         shader.SetInt("MosaicRows", group.Height);
-                        for (int i = 0; i < group.Count; i++)
+                        if (treatment != null && mip > 0)
                         {
-                            Texture texture = PaintNormalPipeline.PrepareMip(plan.Sources[group.First + i], mip,
-                                width, height, stages, out int sourceSlice, out int sourceMip);
-                            int decode = shader.FindKernel(texture is Texture2DArray ? "DecodeMosaicArray" : "DecodeMosaic2D");
-                            shader.SetTexture(decode, "Source", texture);
-                            shader.SetBuffer(decode, "MosaicPixels", pixels);
-                            shader.SetInt("Mip", sourceMip);
-                            shader.SetInt("FirstSlice", sourceSlice);
-                            shader.SetInt("TileIndex", i);
-                            shader.Dispatch(decode, (width + 7) / 8, (height + 7) / 8, 1);
+                            int downsample = shader.FindKernel("DownsampleNormal");
+                            shader.SetBuffer(downsample, "PreviousPixels", prepared[mip - 1]);
+                            shader.SetBuffer(downsample, "PreparedPixels", filtered);
+                            shader.SetInt("InputWidth", Math.Max(1, plan.Original.width >> (mip - 1)));
+                            shader.SetInt("InputHeight", Math.Max(1, plan.Original.height >> (mip - 1)));
+                            for (int i = 0; i < group.Count; i++)
+                            {
+                                shader.SetInt("TileIndex", i);
+                                shader.Dispatch(downsample, (width + 7) / 8, (height + 7) / 8, 1);
+                            }
                         }
-                        int prepare = shader.FindKernel("PrepareRangeTile");
-                        shader.SetBuffer(prepare, "MosaicPixels", pixels);
-                        shader.SetBuffer(prepare, "PreparedPixels", filtered);
-                        shader.SetFloat("Smoothing", 0.5f);
-                        for (int i = 0; i < group.Count; i++)
+                        else
                         {
-                            bool smooth = PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Off &&
-                                plan.Sources[group.First + i].IsBC3;
-                            int filter = !smooth ? 0 : PaintNormalPipeline.Filter == PaintNormalPipeline.SmoothingFilter.Bilateral ? 2 : 1;
-                            shader.SetInt("FilterMode", filter);
-                            shader.SetInt("TileIndex", i);
-                            shader.Dispatch(prepare, (width + 7) / 8, (height + 7) / 8, 1);
+                            if (pixels == null)
+                            {
+                                pixels = new ComputeBuffer(count, 8);
+                                raw.Add(pixels);
+                            }
+                            for (int i = 0; i < group.Count; i++)
+                            {
+                                Texture texture = PaintNormalPipeline.PrepareMip(plan.Sources[group.First + i], mip,
+                                    width, height, stages, out int sourceSlice, out int sourceMip);
+                                int decode = shader.FindKernel(texture is Texture2DArray ? "DecodeMosaicArray" : "DecodeMosaic2D");
+                                shader.SetTexture(decode, "Source", texture);
+                                shader.SetBuffer(decode, "MosaicPixels", pixels);
+                                shader.SetInt("Mip", sourceMip);
+                                shader.SetInt("FirstSlice", sourceSlice);
+                                shader.SetInt("TileIndex", i);
+                                shader.Dispatch(decode, (width + 7) / 8, (height + 7) / 8, 1);
+                            }
+                            int prepare = shader.FindKernel("PrepareRangeTile");
+                            shader.SetBuffer(prepare, "MosaicPixels", pixels);
+                            shader.SetBuffer(prepare, "PreparedPixels", filtered);
+                            shader.SetFloat("Smoothing", 0.5f);
+                            for (int i = 0; i < group.Count; i++)
+                            {
+                                bool smooth = PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Off &&
+                                    plan.Sources[group.First + i].IsBC3;
+                                int filter = !smooth ? 0 : PaintNormalPipeline.Filter == PaintNormalPipeline.SmoothingFilter.Bilateral ? 2 : 1;
+                                shader.SetInt("FilterMode", filter);
+                                shader.SetInt("TileIndex", i);
+                                shader.Dispatch(prepare, (width + 7) / 8, (height + 7) / 8, 1);
+                            }
                         }
+                    }
+                    if (treatment != null && mip == 0)
+                    {
+                        IEnumerator work = ApplyTreatment(plan, group, shader, filtered, treatment, raw, deferred);
+                        try { while (work.MoveNext()) yield return work.Current; }
+                        finally { (work as IDisposable)?.Dispose(); }
+                        if (Invalid(plan, group, allowOverride)) yield break;
+                    }
+                    using (new OcbTextureUtils.ResetQualitySettings())
+                    {
                         int reduce = shader.FindKernel("ReduceRange");
                         shader.SetBuffer(reduce, "PreparedPixels", filtered);
                         shader.SetBuffer(reduce, "RangeBounds", bounds);
@@ -213,6 +240,9 @@ internal static class PaintNormalRangeProcessor
                     Graphics.ExecuteCommandBuffer(commands);
                     plan.Ranges.Set(group.First, group.Count, range);
                 }
+                if (treatment != null)
+                    Log.Out("[OcbCustomTextures] Treated block paint mosaic {0} ({1}): blur {2}, strength {3}.",
+                        group.First, treatment.Id, treatment.Blur, treatment.Strength);
                 if (deferred) PaintTexturePreviews.Refresh(group.First, group.Count);
             }
             finally
@@ -225,5 +255,78 @@ internal static class PaintNormalRangeProcessor
                 foreach (Texture2D output in outputs) if (output != null) UnityEngine.Object.Destroy(output);
             }
         }
+    }
+
+    private static IEnumerator ApplyTreatment(PaintNormalSmoothing.Plan plan, CustomTexturesReload.Mosaic group,
+        ComputeShader shader, ComputeBuffer pixels, PaintNormalTreatment.Settings treatment,
+        List<ComputeBuffer> temporary, bool deferred)
+    {
+        int width = plan.Original.width, height = plan.Original.height;
+        int count = checked(width * height * group.Count);
+        float sigma = treatment.Blur * width / 512f;
+        if (sigma > 0)
+        {
+            int radius = (int)Math.Ceiling(sigma * 4);
+            var weights = new float[radius + 1];
+            double sum = 0;
+            for (int i = 0; i <= radius; i++)
+            {
+                weights[i] = (float)Math.Exp(-0.5 * i * i / ((double)sigma * sigma));
+                sum += weights[i] * (i == 0 ? 1 : 2);
+            }
+            for (int i = 0; i < weights.Length; i++) weights[i] /= (float)sum;
+            var kernelWeights = new ComputeBuffer(weights.Length, 4);
+            temporary.Add(kernelWeights);
+            kernelWeights.SetData(weights);
+            var vectors = new ComputeBuffer(count, 16);
+            temporary.Add(vectors);
+            using (new OcbTextureUtils.ResetQualitySettings())
+            {
+                shader.SetInt("Width", width);
+                shader.SetInt("Height", height);
+                shader.SetInt("MosaicColumns", group.Width);
+                shader.SetInt("MosaicRows", group.Height);
+                shader.SetInt("BlurRadius", radius);
+                foreach (string name in new[] { "BlurNormalHorizontal", "BlurNormalVertical" })
+                {
+                    int kernel = shader.FindKernel(name);
+                    shader.SetBuffer(kernel, "PreparedPixels", pixels);
+                    shader.SetBuffer(kernel, "BlurVectors", vectors);
+                    shader.SetBuffer(kernel, "BlurWeights", kernelWeights);
+                    shader.Dispatch(kernel, (width * group.Width + 7) / 8, (height * group.Height + 7) / 8, 1);
+                }
+            }
+        }
+        if (treatment.Strength >= 1) yield break;
+        int groups = (count + 63) / 64;
+        int groupsX = Math.Min(groups, 65535);
+        int groupsY = (groups + groupsX - 1) / groupsX;
+        var partials = new ComputeBuffer(checked(groupsX * groupsY), 8);
+        temporary.Add(partials);
+        int reduce = shader.FindKernel("ReduceNormalMean");
+        shader.SetBuffer(reduce, "PreparedPixels", pixels);
+        shader.SetBuffer(reduce, "MeanPartials", partials);
+        shader.SetInt("PixelCount", count);
+        shader.SetInt("ReductionWidth", groupsX * 64);
+        shader.Dispatch(reduce, groupsX, groupsY, 1);
+        AsyncGPUReadbackRequest request = AsyncGPUReadback.Request(partials);
+        plan.Pending = request;
+        plan.HasPending = true;
+        if (!deferred) request.WaitForCompletion();
+        else while (!request.done) yield return null;
+        plan.HasPending = false;
+        if (request.hasError) throw new InvalidOperationException("Block paint normal mean readback failed.");
+        var data = request.GetData<Vector2>();
+        if (data.Length != groupsX * groupsY)
+            throw new InvalidOperationException("Block paint normal mean readback returned an invalid data size.");
+        double x = 0, y = 0;
+        for (int i = 0; i < data.Length; i++) { x += data[i].x; y += data[i].y; }
+        int apply = shader.FindKernel("ApplyNormalStrength");
+        shader.SetBuffer(apply, "PreparedPixels", pixels);
+        shader.SetInt("PixelCount", count);
+        shader.SetInt("ReductionWidth", groupsX * 64);
+        shader.SetVector("NormalMean", new Vector4((float)(x / count), (float)(y / count), 0, 0));
+        shader.SetFloat("NormalStrength", treatment.Strength);
+        shader.Dispatch(apply, groupsX, groupsY, 1);
     }
 }

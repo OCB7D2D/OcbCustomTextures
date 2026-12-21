@@ -35,7 +35,11 @@ internal static class PaintNormalBC5
                 PaintShader.SupportsNormalRanges() && converter.HasKernel("PrepareRangeTile") &&
                 converter.HasKernel("ReduceRange") && converter.HasKernel("EncodeRangeTile") &&
                 converter.HasKernel("EncodeRangeArray");
-            if (!RangeAvailable)
+            if (PaintNormalTreatment.Configured && RangeAvailable)
+                RangeAvailable = converter.HasKernel("BlurNormalHorizontal") && converter.HasKernel("BlurNormalVertical") &&
+                    converter.HasKernel("ReduceNormalMean") && converter.HasKernel("ApplyNormalStrength") &&
+                    converter.HasKernel("DownsampleNormal");
+            if (!RangeAvailable && !PaintNormalTreatment.Configured)
                 Log.Warning("[OcbCustomTextures] Range-remapped BC5 normals are unavailable; using ordinary BC5 normals.");
             return true;
         }

@@ -140,6 +140,7 @@ public static class PaintTextures
         PaintConfigs.Clear();
         PaintNormalPipeline.Mode = PaintNormalPipeline.SmoothingMode.Deferred;
         PaintNormalPipeline.Filter = PaintNormalPipeline.SmoothingFilter.Gaussian;
+        PaintNormalTreatment.Parse(root);
         foreach (XElement el in root.Elements())
         {
             if (el.Name == "normal-smoothing")
@@ -161,6 +162,8 @@ public static class PaintTextures
             }
             if (el.Name != "opaque") continue;
             var props = OcbCustomTextures.GetDynamicProperties(el);
+            PaintNormalTreatment.ParseOpaque(el, props);
+            if (PaintNormalTreatment.IsTreatmentOnly(el, props)) continue;
             var texture = new TextureConfig(el, props);
             if (!long.TryParse(texture.ID, System.Globalization.NumberStyles.Integer,
                 System.Globalization.CultureInfo.InvariantCulture, out long _))
@@ -389,7 +392,10 @@ public static class PaintTextures
         for (int paintId = 1; paintId < BlockTextureData.list.Length; paintId++)
             if (BlockTextureData.list[paintId] != null) totalPaints++;
         if (!isDedicatedServer)
+        {
             AddMissingPaints(paintAtlas, activePaintIds);
+            PaintNormalTreatment.Resolve(paint);
+        }
         PaintIdMappings.Save();
         // Patch textures right away
         // Re-Do when options change
@@ -419,6 +425,7 @@ public static class PaintTextures
             Ready = false;
             PaintNormalRanges.Clear();
             PaintMosaicOverrides.Reset();
+            PaintNormalTreatment.Reset();
             PaintUvMappings.Clear();
             paintMappingAtlas = null;
             ClearExtraBanks();
@@ -519,7 +526,10 @@ public static class PaintTextures
             albedoBanks = ApplyAlbedoTextures(albedo2Darr, cmds, temporaryTextures);
             using (ResetQualitySettings reset = new ResetQualitySettings())
             {
-                if (norm2Darr.format == TextureFormat.DXT5 && PaintNormalBC5.IsAvailable())
+                bool convertNormals = norm2Darr.format == TextureFormat.DXT5 && PaintNormalBC5.IsAvailable();
+                if (PaintNormalTreatment.Configured && (!convertNormals || !PaintNormalBC5.RangeAvailable))
+                    throw new InvalidOperationException("Block paint normal treatment requires range-remapped BC5 and an updated converter bundle.");
+                if (convertNormals)
                 {
                     var sources = LoadNormalSources(norm2Darr, normalOwned);
                     normalBanks = PaintNormalPipeline.Convert(norm2Darr, sources, BankSize);
@@ -790,7 +800,10 @@ public static class PaintTextures
             try
             {
                 if (channelIndex == 1) PaintNormalSmoothing.Cancel();
-                if (channelIndex == 1 && texture.format == TextureFormat.DXT5 && PaintNormalBC5.IsAvailable())
+                bool convertNormals = channelIndex == 1 && texture.format == TextureFormat.DXT5 && PaintNormalBC5.IsAvailable();
+                if (channelIndex == 1 && PaintNormalTreatment.Configured && (!convertNormals || !PaintNormalBC5.RangeAvailable))
+                    throw new InvalidOperationException("Block paint normal treatment requires range-remapped BC5 and an updated converter bundle.");
+                if (convertNormals)
                 {
                     var sources = LoadNormalSources(texture, normalOwned);
                     banks = PaintNormalPipeline.Convert(texture, sources, BankSize);
