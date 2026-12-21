@@ -12,6 +12,10 @@ using static OcbTextureUtils;
 public static class GrassTextures
 {
 
+    internal const int GrassTextureSize = 512;
+    internal const int GrassTileStride = 580;
+    internal const int GrassTileInset = 34;
+
     // ####################################################################
     // ####################################################################
 
@@ -99,9 +103,10 @@ public static class GrassTextures
             tiling.bGlobalUV = false;
             tiling.blockW = tiling.blockH = 1;
             tiling.uv.Set(
-                (entry.Dst.x * 580 + 34f) / atlasWidth,
-                (entry.Dst.y * 580 + 34f) / atlasHeight,
-                512f / atlasWidth, 512f / atlasHeight);
+                (entry.Dst.x * GrassTileStride + (float)GrassTileInset) / atlasWidth,
+                (entry.Dst.y * GrassTileStride + (float)GrassTileInset) / atlasHeight,
+                (float)GrassTextureSize / atlasWidth,
+                (float)GrassTextureSize / atlasHeight);
             grass.textureAtlas.uvMapping[tiling.index] = tiling;
         }
     }
@@ -231,7 +236,7 @@ public static class GrassTextures
             TilingSource tile = Tilings.List[i];
             if (tile is TilingAtlas tilings)
             {
-                var to = new Vector2i(tile.Dst.x * 580, tile.Dst.y * 580);
+                var to = new Vector2i(tile.Dst.x * GrassTileStride, tile.Dst.y * GrassTileStride);
                 var from = new Vector2i((int)(tilings.Tiling.uv.x * 4096 - 34.5), (int)(tilings.Tiling.uv.y * 4096 - 34.5));
                 albedo.SetPixels(to.x, to.y, size.x, size.y, AlbedoAtlas.GetPixels(from.x, from.y, size.x, size.y));
                 normal.SetPixels(to.x, to.y, size.x, size.y, NormalAtlas.GetPixels(from.x, from.y, size.x, size.y));
@@ -239,10 +244,11 @@ public static class GrassTextures
             }
             else if (tile is TilingTexture texture)
             {
-                var to = new Vector2i(tile.Dst.x * 580, tile.Dst.y * 580);
-                texture.Cfg.Albedo.CopyTo(albedo, to.x + 32, to.y + 32);
-                texture.Cfg.Normal.CopyTo(normal, to.x + 32, to.y + 32);
-                texture.Cfg.Specular.CopyTo(aost, to.x + 32, to.y + 32);
+                var to = new Vector2i(tile.Dst.x * GrassTileStride + GrassTileInset,
+                    tile.Dst.y * GrassTileStride + GrassTileInset);
+                texture.Cfg.Albedo.CopyTo(albedo, to.x, to.y, GrassTextureSize);
+                texture.Cfg.Normal.CopyTo(normal, to.x, to.y, GrassTextureSize);
+                texture.Cfg.Specular.CopyTo(aost, to.x, to.y, GrassTextureSize);
                 customCount++;
             }
         }

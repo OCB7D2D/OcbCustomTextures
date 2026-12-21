@@ -357,6 +357,7 @@ internal static class CustomTexturesReload
             Log.Out("[OcbCustomTextures] Replace the released bundles, then run ct load texture {0}.", id);
             return;
         }
+        TextureAssetUrl.ClearDiskCache();
         using (var snapshot = new MosaicSnapshot(mesh.textureAtlas, mosaic))
         {
             PaintNormalSmoothing.Plan smoothing = null;

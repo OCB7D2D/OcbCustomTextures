@@ -205,10 +205,23 @@ public class OcbCustomTextures : IModApi
         return false;
     }
 
+    private static readonly Dictionary<Material, string[]> TexturePropertyCache
+        = new Dictionary<Material, string[]>();
+
+    internal static void ClearTexturePropertyCache()
+    {
+        TexturePropertyCache.Clear();
+    }
+
     private static bool MaterialReferencesTexture(Material material, Texture texture)
     {
         if (material == null) return false;
-        foreach (string property in material.GetTexturePropertyNames())
+        if (!TexturePropertyCache.TryGetValue(material, out string[] properties) || properties == null)
+        {
+            properties = material.GetTexturePropertyNames();
+            TexturePropertyCache[material] = properties;
+        }
+        foreach (string property in properties)
             if (ReferenceEquals(material.GetTexture(property), texture)) return true;
         return false;
     }

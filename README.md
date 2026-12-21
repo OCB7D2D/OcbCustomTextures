@@ -102,7 +102,8 @@ smaller textures rather than creating resized texture files.
 ### XML Config For Custom Paints
 
 The albedo property also accepts the legacy name `Diffuse`. If both are
-present, `Albedo` takes precedence.
+present, `Albedo` takes precedence. Named paint and grass texture IDs share a
+namespace and must be distinct.
 
 `Config/painting.xml`:
 
@@ -265,22 +266,11 @@ Example setting for a "specular" texture for a dull material:
 
 ## Custom grass/plant textures
 
-Grass textures are stored in an "old-school" image atlas, aka sprite atlas.
-Meaning that all textures are merged into one big texture and models/meshes
-just reference the partial square via UV coordinates. In order to patch such
-an existing atlas, we first and foremost need to know what parts are already
-used and which parts are free to re-use. In the end I implemented a pretty
-sophisticated workflow to enable patching of such atlases.
+Grass and plant textures are stored in shared atlases. Each custom grass entry
+must provide one 512x512 albedo, normal, and specular map. Comma-separated
+texture lists are not supported for grass entries.
 
-- Reading existing sub-textures from old atlas
-- Done by evaluating the existing XML UV mappings
-- All sub-textures are cut out from the existing atlas
-- Then we add the newly added sub-textures to that array
-- Once done, we create a new atlas and update all UV configs
-
-Each custom grass entry must provide Albedo, Normal, and Specular maps.
-
-See https://github.com/OCB7D2D/OcbCustomTexturesPlants for more info
+See https://github.com/OCB7D2D/OcbCustomTexturesPlants for available textures.
 
 ## Custom Terrain Textures
 

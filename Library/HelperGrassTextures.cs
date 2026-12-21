@@ -51,8 +51,11 @@ public class HelperGrassTextures
     {
         if (atlas == null)
             throw new InvalidOperationException("Grass " + channel + " atlas is unavailable.");
-        if (source == null || x < 0 || y < 0 ||
-            (long)x + source.width > atlas.width || (long)y + source.height > atlas.height)
+        if (source == null || source.width != GrassTextures.GrassTextureSize ||
+            source.height != GrassTextures.GrassTextureSize)
+            throw new InvalidOperationException("Grass " + channel + " texture must be 512x512.");
+        if (x < 0 || y < 0 || (long)x + source.width > atlas.width ||
+            (long)y + source.height > atlas.height)
             throw new InvalidOperationException("Grass " + channel + " texture destination bounds are invalid.");
         if (!atlas.isReadable || !source.isReadable || source.mipmapCount > atlas.mipmapCount)
             throw new InvalidOperationException("Grass " + channel + " textures must be readable and have compatible mip levels.");
@@ -158,13 +161,19 @@ public class HelperGrassTextures
         var spec_atlas = grass.TexSpecular as Texture2D;
         if (albedo_atlas == null || norm_atlas == null || spec_atlas == null)
             throw new InvalidOperationException("Grass texture atlases are unavailable.");
+        if (x < 0 || (long)x * GrassTextures.GrassTileStride + GrassTextures.GrassTileInset +
+            GrassTextures.GrassTextureSize > albedo_atlas.width)
+            throw new ArgumentOutOfRangeException(nameof(x), x, "Grass helper tile is outside the atlas.");
+        if (y < 0 || (long)y * GrassTextures.GrassTileStride + GrassTextures.GrassTileInset +
+            GrassTextures.GrassTextureSize > albedo_atlas.height)
+            throw new ArgumentOutOfRangeException(nameof(y), y, "Grass helper tile is outside the atlas.");
 
         System.DateTime nmt1 = File.GetLastWriteTime($"{path}.albedo.png");
         System.DateTime nmt2 = File.GetLastWriteTime($"{path}.normal.png");
         System.DateTime nmt3 = File.GetLastWriteTime($"{path}.aost.png");
 
-        x = 580 * x + 34;
-        y = 580 * y + 34;
+        x = GrassTextures.GrassTileStride * x + GrassTextures.GrassTileInset;
+        y = GrassTextures.GrassTileStride * y + GrassTextures.GrassTileInset;
 
         if (!string.Equals(cachedPath, path, StringComparison.Ordinal) || cachedX != x || cachedY != y)
         {

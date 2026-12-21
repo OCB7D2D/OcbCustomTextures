@@ -31,6 +31,20 @@ using UnityEngine.Rendering;
 
 public static class OcbTextureUtils
 {
+    private static readonly System.Collections.Generic.HashSet<string> LoadedBundles
+        = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    public static void LoadBundleOnce(string bundle)
+    {
+        if (string.IsNullOrEmpty(bundle) || LoadedBundles.Contains(bundle)) return;
+        AssetBundleManager.Instance.LoadAssetBundle(bundle);
+        LoadedBundles.Add(bundle);
+    }
+
+    internal static void ResetBundleCache()
+    {
+        LoadedBundles.Clear();
+    }
 
     // ####################################################################
     // ####################################################################

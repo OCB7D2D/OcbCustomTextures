@@ -290,9 +290,11 @@ public static class PaintTextures
         if (atlas.uvMapping.Length > ushort.MaxValue)
             throw new Exception("INVALID ATLAS SIZE");
         ushort textureID = (ushort)atlas.uvMapping.Length;
-        if (!UvMap.ContainsKey(tex.ID)) UvMap[tex.ID] = textureID;
-        else if (UvMap[tex.ID] != textureID) Log.Warning(
-                 "[OcbCustomTextures] Overwriting texture key {0}", tex.ID);
+        if (UvMap.TryGetValue(tex.ID, out int existing))
+            throw new InvalidOperationException(string.Format(
+                "Texture name '{0}' is already assigned to UV mapping {1}; grass and block paint IDs must be distinct.",
+                tex.ID, existing));
+        UvMap.Add(tex.ID, textureID);
         if (atlas.uvMapping.Length < textureID + 1)
             Array.Resize(ref atlas.uvMapping, textureID + 1);
         atlas.uvMapping[textureID] = tex.tiling;
@@ -429,6 +431,10 @@ public static class PaintTextures
             PaintUvMappings.Clear();
             paintMappingAtlas = null;
             ClearExtraBanks();
+            TextureAssetUrl.ClearDiskCache();
+            PaintNormalPipeline.ClearKernelCache();
+            OcbCustomTextures.ClearTexturePropertyCache();
+            OcbTextureUtils.ResetBundleCache();
             BankSize = 0;
             PaintsAdded = 0;
         }
