@@ -74,7 +74,6 @@ public static class GrassTextures
 
         foreach (TextureConfig custom in CustomGrass)
         {
-            if (custom.Diffuse.Assets.Length == 0) continue;
             if (UvMap.ContainsKey(custom.ID))
                 throw new InvalidOperationException(string.Format(
                     "Grass texture ID '{0}' is already assigned to another texture.", custom.ID));
@@ -82,7 +81,7 @@ public static class GrassTextures
             tile.uv = new Rect(); // Create objects on struct
             tile.index = GetNextFreeUV(grass.textureAtlas);
             UvMap.Add(custom.ID, tile.index);
-            tile.textureName = custom.Diffuse.Assets[0];
+            tile.textureName = custom.Albedo.Assets[0];
             Tilings.Add(new TilingTexture(custom, tile));
         }
 
@@ -234,7 +233,7 @@ public static class GrassTextures
             else if (tile is TilingTexture texture)
             {
                 var to = new Vector2i(tile.Dst.x * 580, tile.Dst.y * 580);
-                texture.Cfg.Diffuse.CopyTo(albedo, to.x + 32, to.y + 32);
+                texture.Cfg.Albedo.CopyTo(albedo, to.x + 32, to.y + 32);
                 texture.Cfg.Normal.CopyTo(normal, to.x + 32, to.y + 32);
                 texture.Cfg.Specular.CopyTo(aost, to.x + 32, to.y + 32);
             }

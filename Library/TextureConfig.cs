@@ -47,7 +47,7 @@ public class TextureConfig
     public UVRectTiling tiling;
 
     // Hold custom texture configs
-    public TextureAssetUrl Diffuse;
+    public TextureAssetUrl Albedo;
     public TextureAssetUrl Normal;
     public TextureAssetUrl Specular;
 
@@ -67,7 +67,7 @@ public class TextureConfig
         tiling = new UVRectTiling();
 
         if (!xml.HasAttribute("id")) throw new Exception("Mandatory attribute `id` missing");
-        if (!props.Contains("Diffuse")) throw new Exception("Mandatory property `Diffuse` missing");
+        if (!props.Contains("Albedo") && !props.Contains("Diffuse")) throw new Exception("Mandatory property `Albedo` missing");
         // if (!props.Contains("Normal")) throw new Exception("Mandatory property `Normal` missing");
         // if (!props.Contains("Material")) throw new Exception("Mandatory property `Material` missing");
 
@@ -102,10 +102,10 @@ public class TextureConfig
         tiling.color = !props.Contains("Color") ? Color.white :
              StringParsers.ParseColor(props.GetString("Color"));
         
-        string Diffuse = props.Contains("Diffuse") ?
-            props.GetString("Diffuse") : null;
-        this.Diffuse = new TextureAssetUrl(Diffuse);
-        this.Length = this.Diffuse.Assets.Length;
+        string Albedo = props.Contains("Albedo") ?
+            props.GetString("Albedo") : props.GetString("Diffuse");
+        this.Albedo = new TextureAssetUrl(Albedo);
+        this.Length = this.Albedo.Assets.Length;
 
         string Normal = props.Contains("Normal") ?
             props.GetString("Normal") : null;
@@ -118,9 +118,9 @@ public class TextureConfig
         else this.Specular = new TextureAssetUrl(Specular);
 
         if (this.Normal != null && this.Normal.Assets.Length != this.Length)
-            throw new Exception("Amount of normal maps different than diffuse maps!");
+            throw new Exception("Amount of normal maps different than albedo maps!");
         if (this.Specular != null && this.Specular.Assets.Length != this.Length)
-            throw new Exception("Amount of specular maps different than diffuse maps!");
+            throw new Exception("Amount of specular maps different than albedo maps!");
 
         tiling.index = -1;
     }

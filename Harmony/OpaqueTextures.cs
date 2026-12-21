@@ -103,10 +103,10 @@ public static class OpaqueTextures
         var opaqueAtlas = atlas;
         if (builtinOpaques == -1)
         {
-            if (opaqueAtlas.diffuseTexture is Texture2DArray diffuse)
-                builtinOpaques = diffuse.depth;
+            if (opaqueAtlas.diffuseTexture is Texture2DArray albedo)
+                builtinOpaques = albedo.depth;
             else
-                throw new Exception("Diffuse not a texture2Darray!");
+                throw new Exception("Albedo not a texture2Darray!");
         }
         // ToDo: Resize UvMapping in once go here!?
         foreach (TextureConfig cfg in OpaqueConfigs.Values)
@@ -199,21 +199,21 @@ public static class OpaqueTextures
         if (opaque == null) throw new Exception("MESH MISSING");
         var atlas = opaque.textureAtlas as TextureAtlasBlocks;
         if (atlas == null) throw new Exception("INVALID ATLAS TYPE");
-        if (!(atlas.diffuseTexture is Texture2DArray diff2Darr))
-            throw new Exception("Diffuse not a texture2Darray!");
+        if (!(atlas.diffuseTexture is Texture2DArray albedo2Darr))
+            throw new Exception("Albedo not a texture2Darray!");
         if (!(atlas.normalTexture is Texture2DArray norm2Darr))
             throw new Exception("Normal not a texture2Darray!");
         if (!(atlas.specularTexture is Texture2DArray spec2Darr))
             throw new Exception("Specular not a texture2Darray!");
         var cmds = new CommandBuffer();
         var temporaryTextures = new List<Texture>();
-        Texture2DArray diff2Dcpy = diff2Darr;
+        Texture2DArray albedo2Dcpy = albedo2Darr;
         Texture2DArray norm2Dcpy = norm2Darr;
         Texture2DArray spec2Dcpy = spec2Darr;
         bool installed = false;
         try
         {
-            diff2Dcpy = ApplyDiffuseTextures(diff2Darr, cmds, temporaryTextures);
+            albedo2Dcpy = ApplyAlbedoTextures(albedo2Darr, cmds, temporaryTextures);
             norm2Dcpy = ApplyNormalTextures(norm2Darr, cmds, temporaryTextures);
             spec2Dcpy = ApplySpecularTexture(spec2Darr, cmds, temporaryTextures);
             using (ResetQualitySettings reset = new ResetQualitySettings())
@@ -221,34 +221,34 @@ public static class OpaqueTextures
                 Graphics.ExecuteCommandBuffer(cmds);
             }
 
-            long diffuseAddedBytes = 0;
+            long albedoAddedBytes = 0;
             long normalAddedBytes = 0;
             long specularAddedBytes = 0;
             bool estimated = TryGetAdditionalTextureArrayBytes(
-                diff2Darr, diff2Dcpy, out diffuseAddedBytes) &&
+                albedo2Darr, albedo2Dcpy, out albedoAddedBytes) &&
                 TryGetAdditionalTextureArrayBytes(
                     norm2Darr, norm2Dcpy, out normalAddedBytes) &&
                 TryGetAdditionalTextureArrayBytes(
                     spec2Darr, spec2Dcpy, out specularAddedBytes);
 
-            opaque.TexDiffuse = atlas.diffuseTexture = diff2Dcpy;
+            opaque.TexDiffuse = atlas.diffuseTexture = albedo2Dcpy;
             opaque.TexNormal = atlas.normalTexture = norm2Dcpy;
             opaque.TexSpecular = atlas.specularTexture = spec2Dcpy;
             installed = true;
             if (estimated)
             {
-                long totalAddedBytes = diffuseAddedBytes + normalAddedBytes +
+                long totalAddedBytes = albedoAddedBytes + normalAddedBytes +
                     specularAddedBytes;
-                Log.Out("Custom opaque textures add an estimated {0:F2} MiB of GPU texture storage (diffuse {1:F2}, normal {2:F2}, specular {3:F2} MiB).",
-                    ToMiB(totalAddedBytes), ToMiB(diffuseAddedBytes),
+                Log.Out("Custom opaque textures add an estimated {0:F2} MiB of GPU texture storage (albedo {1:F2}, normal {2:F2}, specular {3:F2} MiB).",
+                    ToMiB(totalAddedBytes), ToMiB(albedoAddedBytes),
                     ToMiB(normalAddedBytes), ToMiB(specularAddedBytes));
             }
             else
                 Log.Warning("Could not estimate GPU texture storage for custom opaque textures.");
 
             // Post patch, since our xml config is loaded too late
-            OcbCustomTextures.ReleaseTexture(diff2Darr, diff2Dcpy);
-            Log.Out("Set Opaque diffuse: {0}", opaque.TexDiffuse);
+            OcbCustomTextures.ReleaseTexture(albedo2Darr, albedo2Dcpy);
+            Log.Out("Set Opaque albedo: {0}", opaque.TexDiffuse);
             OcbCustomTextures.ReleaseTexture(norm2Darr, norm2Dcpy);
             Log.Out("Set Opaque normal: {0}", opaque.TexNormal);
             OcbCustomTextures.ReleaseTexture(spec2Darr, spec2Dcpy);
@@ -262,7 +262,7 @@ public static class OpaqueTextures
                 UnityEngine.Object.Destroy(texture);
             if (!installed)
             {
-                DestroyTextureCopy(diff2Darr, diff2Dcpy);
+                DestroyTextureCopy(albedo2Darr, albedo2Dcpy);
                 DestroyTextureCopy(norm2Darr, norm2Dcpy);
                 DestroyTextureCopy(spec2Darr, spec2Dcpy);
             }
@@ -300,7 +300,7 @@ public static class OpaqueTextures
                 if (!(codes[i].operand is FieldInfo field)) continue;
                 if (field.Name == "TexDiffuse")
                     codes.Insert(i++, CodeInstruction.Call(
-                        typeof(OpaqueTextures), "PatchDiffuse"));
+                        typeof(OpaqueTextures), "PatchAlbedo"));
                 else if (field.Name == "TexNormal")
                     codes.Insert(i++, CodeInstruction.Call(
                         typeof(OpaqueTextures), "PatchNormal"));
@@ -315,8 +315,8 @@ public static class OpaqueTextures
     // ####################################################################
     // ####################################################################
 
-    static Texture2DArray PatchDiffuse(Texture2DArray texture)
-        => PatchTextureAtlas(texture, ApplyDiffuseTextures, "diffuse");
+    static Texture2DArray PatchAlbedo(Texture2DArray texture)
+        => PatchTextureAtlas(texture, ApplyAlbedoTextures, "albedo");
 
     static Texture2DArray PatchNormal(Texture2DArray texture)
         => PatchTextureAtlas(texture, ApplyNormalTextures, "normal");
@@ -415,9 +415,9 @@ public static class OpaqueTextures
     // ####################################################################
     // ####################################################################
 
-    static Texture2DArray ApplyDiffuseTextures(Texture2DArray texture,
+    static Texture2DArray ApplyAlbedoTextures(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
-        => ApplyTextures(texture, cmds, temporaryTextures, x => x.Diffuse,
+        => ApplyTextures(texture, cmds, temporaryTextures, x => x.Albedo,
             "assets/defaultdiffuse.png");
 
     static Texture2DArray ApplyNormalTextures(Texture2DArray texture,

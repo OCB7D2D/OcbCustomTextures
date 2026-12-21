@@ -74,7 +74,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         {
             for (int i = 0; i < terrain.diffuse.Length; i++)
             {
-                DumpTexure(string.Format("{0}/terrain.{1}.diffuse.png", path, i),
+                DumpTexure(string.Format("{0}/terrain.{1}.albedo.png", path, i),
                     terrain.diffuse[i], false);
             }
             for (int i = 0; i < terrain.normal.Length; i++)
@@ -89,17 +89,17 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
             }
         }
 
-        if (atlas.diffuseTexture is Texture2DArray diff)
+        if (atlas.diffuseTexture is Texture2DArray albedo)
         {
-            for (int i = 0; i < diff.depth; i++)
+            for (int i = 0; i < albedo.depth; i++)
             {
-                DumpTexure(string.Format("{0}/array.{1}.diffuse.png", path, i),
-                    diff, i, true);
+                DumpTexure(string.Format("{0}/array.{1}.albedo.png", path, i),
+                    albedo, i, true);
             }
         }
         else if (atlas.diffuseTexture is Texture2D tex2d)
         {
-            DumpTexure(string.Format("{0}/atlas.diffuse.png", path), tex2d, false);
+            DumpTexure(string.Format("{0}/atlas.albedo.png", path), tex2d, false);
         }
         else if (atlas.diffuseTexture != null)
         {
@@ -196,7 +196,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
 
         if (mesh.TexDiffuse != atlas.diffuseTexture)
         {
-            Log.Warning("Diffuse texture from mesh and atlas differs");
+            Log.Warning("Albedo texture from mesh and atlas differs");
         }
         if (mesh.TexNormal != atlas.normalTexture)
         {

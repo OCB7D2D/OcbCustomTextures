@@ -45,7 +45,7 @@ public class HelperGrassTextures
 
         MeshDescription grass = MeshDescription.meshes[MeshDescription.MESH_GRASS];
 
-        var diff_atlas = grass.TexDiffuse as Texture2D;
+        var albedo_atlas = grass.TexDiffuse as Texture2D;
         var norm_atlas = grass.TexNormal as Texture2D;
         var spec_atlas = grass.TexSpecular as Texture2D;
 
@@ -60,7 +60,7 @@ public class HelperGrassTextures
 
         Log.Out("Reloading {0}", path);
 
-        //DumpTexure2D(diff_atlas, "Mods/OcbCustomTexturesPlants/org-grass-diff-atlas.png");
+        //DumpTexure2D(albedo_atlas, "Mods/OcbCustomTexturesPlants/org-grass-albedo-atlas.png");
         //DumpTexure2D(norm_atlas, "Mods/OcbCustomTexturesPlants/org-grass-norm-atlas.png");
         //DumpTexure2D(spec_atlas, "Mods/OcbCustomTexturesPlants/org-grass-spec-atlas.png");
 
@@ -81,18 +81,18 @@ public class HelperGrassTextures
             try
             {
                 // var t2d = grass.TexDiffuse as Texture2D;
-                // DumpTexure2D(t2d, "Mods/OcbCustomTextures/org-grass-diff-atlas.png");
-                // Texture2D diff_atlas = new Texture2D(8192, 8192, t2d.format, false);
-                // var diff_rects = diff_atlas.PackTextures(diffuses.ToArray(), 0, 8192, false);
+                // DumpTexure2D(t2d, "Mods/OcbCustomTextures/org-grass-albedo-atlas.png");
+                // Texture2D albedo_atlas = new Texture2D(8192, 8192, t2d.format, false);
+                // var albedo_rects = albedo_atlas.PackTextures(albedos.ToArray(), 0, 8192, false);
                 for (int i = 0; i < new_albedo.mipmapCount; i++)
                 {
                     int factor = (int)Mathf.Pow(2, i);
                     Graphics.CopyTexture(new_albedo, 0, i, 0, 0,
                         new_albedo.width / factor, new_albedo.height / factor,
-                        diff_atlas, 0, i, x / factor, y / factor);
+                        albedo_atlas, 0, i, x / factor, y / factor);
                 }
-                grass.TexDiffuse = diff_atlas;
-                grass.textureAtlas.diffuseTexture = diff_atlas;
+                grass.TexDiffuse = albedo_atlas;
+                grass.textureAtlas.diffuseTexture = albedo_atlas;
             }
             finally
             {
@@ -219,7 +219,7 @@ public class HelperGrassTextures
         grass.material.SetTexture("_Normal", grass.textureAtlas.normalTexture);
         grass.material.SetTexture("_Gloss_AO_SSS", grass.textureAtlas.specularTexture);
 
-        // DumpTexure2D(diff_atlas, "Mods/OcbCustomTexturesPlants/patched-grass-diff-atlas.png");
+        // DumpTexure2D(albedo_atlas, "Mods/OcbCustomTexturesPlants/patched-grass-albedo-atlas.png");
         // DumpTexure2D(norm_atlas, "Mods/OcbCustomTexturesPlants/patched-grass-norm-atlas.png");
         // DumpTexure2D(spec_atlas, "Mods/OcbCustomTexturesPlants/patched-grass-spec-atlas.png");
 

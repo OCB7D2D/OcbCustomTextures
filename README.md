@@ -30,7 +30,7 @@ You achieve this with correct texture settings in unity.
 
 Make sure exported textures are in the following texture formats (512x512):
 
-- Diffuse in DXT1 (BC1) => RBG 565 format (no alpha channel)
+- Albedo in DXT1 (BC1) => RBG 565 format (no alpha channel)
 - Normals in DXTnm => using green (6 bit) and alpha (8 bit) channel
 - "Specular" (MOER) in DXT5 (BC3) => RGBA 5658 format (4 channel texture)
 
@@ -43,7 +43,7 @@ alternatively force the export format via:
 
 ![Overrule specular export settings](Screens/unity-export-overrule-specular.png)
 
-For the diffuse to automatically take the right export format, it should
+For the albedo to automatically take the right export format, it should
 be enough to disable the transparency via "Alpha Source None" (as shown).
 
 You can use [AssetStudio][3] to check the exported `unity3d`
@@ -51,7 +51,7 @@ resource to see the format of your textures. If the formats
 are not correct, the code will either outright reject your
 new texture or you can expect to see weird visual glitches!
 
-![AssetStudio paint diffuse](Screens/asset-studio-paint-diffuse.png)
+![AssetStudio paint albedo](Screens/asset-studio-paint-albedo.png)
 ![AssetStudio paint normal](Screens/asset-studio-paint-normal.png)
 
 For lower texture resolutions we "resize" the texture accordingly.
@@ -59,6 +59,9 @@ Actually we don't really resize it, but we simply re-use the
 existing texture mipmaps to create lower dimension renditions.
 
 ### XML Config For Custom Paints
+
+The albedo property also accepts the legacy name `Diffuse`. If both are
+present, `Albedo` takes precedence.
 
 `Config/painting.xml`:
 
@@ -69,8 +72,8 @@ existing texture mipmaps to create lower dimension renditions.
   <!-- w/h: width and height for how to paint the given textures, must not be zero! -->
   <!-- blockw/blockh: width and height to influence paint preview?, must not be zero! -->
   <opaque id="bark_pine_all_faces" texture="txName_bark_pine_all_faces" x="0" y="0" w="2" h="2" blockw="2" blockh="2">
-    <!-- Albedo/Diffuse texture is absolutely necessary, how else would you want to paint a block? -->
-    <property name="Diffuse" value="#@modfolder:Resources/Atlas.unity3d?assets/bark_pine_002_diffuse.jpg,assets/bark_pine_001_diffuse.jpg,assets/bark_pine_002_diffuse.jpg,assets/bark_pine_003_diffuse.jpg"/>
+    <!-- Albedo texture is absolutely necessary, how else would you want to paint a block? -->
+    <property name="Albedo" value="#@modfolder:Resources/Atlas.unity3d?assets/bark_pine_002_diffuse.jpg,assets/bark_pine_001_diffuse.jpg,assets/bark_pine_002_diffuse.jpg,assets/bark_pine_003_diffuse.jpg"/>
     <!-- Normal texture is also a must, although you may provide a fully neutral one [rgb => 0.5, 0.5, 1] (translating to normal vector [0, 0, 1]) -->
     <property name="Normal" value="#@modfolder:Resources/Atlas.unity3d?assets/bark_pine_002_normal.jpg,assets/bark_pine_001_normal.jpg,assets/bark_pine_002_normal.jpg,assets/bark_pine_003_normal.jpg"/>
     <!-- Optional "Specular" texture is a packed textures, containing four different parameters for the shader, see explanation further below -->
@@ -156,7 +159,7 @@ a tiny bit smooth/nearly fully rough (A).
 
 While most regular shaders accept a dedicated RGB texture for the emission,
 this shader only accepts a single channel (blue). It acts as a factor to
-included the regular albedo/diffuse texture regardless of lighting. If your
+included the regular albedo texture regardless of lighting. If your
 source material has a distinct emission texture, you will need to mangle it
 with your albedo texture and mark the emissive parts in the blue channel.
 
@@ -218,7 +221,7 @@ sophisticated workflow to enable patching of such atlases.
 - Then we add the newly added sub-textures to that array
 - Once done, we create a new atlas and update all UV configs
 
-Each custom grass entry must provide Diffuse, Normal, and Specular maps.
+Each custom grass entry must provide Albedo, Normal, and Specular maps.
 
 See https://github.com/OCB7D2D/OcbCustomTexturesPlants for more info
 
