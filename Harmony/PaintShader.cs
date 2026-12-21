@@ -42,9 +42,6 @@ internal static class PaintShader
     private static UVRectTiling[] MosaicMapping;
     private static int MosaicSliceCount;
 
-    internal static bool IsActiveShader(string name)
-        => Enabled && LoadedShader != null && LoadedShader.name == name;
-
     /// <summary>Parses shader selection, enablement, and material overrides.</summary>
     /// <param name="root">The configuration root containing shader settings.</param>
     public static void ParseConfiguration(XElement root)
@@ -71,7 +68,8 @@ internal static class PaintShader
             foreach (var property in props.Values)
             {
                 if (!property.Key.StartsWith("_", System.StringComparison.Ordinal)) continue;
-                if (property.Key == "_OcbBankSize" || property.Key == "_OcbMosaicLookupSize" || property.Key == "_OcbNormalBC5")
+                if (property.Key == "_OcbBankSize" || property.Key == "_OcbMosaicLookupSize" ||
+                    property.Key == "_OcbNormalBC5" || property.Key == "_OcbNormalRangeWidth")
                 {
                     Log.Error("[OcbCustomTextures] Shader property {0} is managed by the block paint texture atlas.", property.Key);
                     continue;
@@ -159,6 +157,13 @@ internal static class PaintShader
     {
         MeshDescription mesh = GetPaintMesh();
         return mesh?.textureAtlas?.normalTexture is Texture2DArray array && array.format == TextureFormat.BC5;
+    }
+
+    internal static bool SupportsNormalRanges()
+    {
+        Shader shader = Enabled ? LoadConfiguredShader() : null;
+        return shader != null && shader.FindPropertyIndex("_OcbNormalRange") >= 0 &&
+            shader.FindPropertyIndex("_OcbNormalRangeWidth") >= 0;
     }
 
     internal static void RequireBankSupport()
@@ -294,6 +299,12 @@ internal static class PaintShader
         material.SetTexture("_MetallicGlossMap", mesh.textureAtlas.specularTexture);
         if (material.HasProperty("_OcbNormalBC5"))
             material.SetFloat("_OcbNormalBC5", UsesBC5Normals() ? 1 : 0);
+        if (material.HasProperty("_OcbNormalRangeWidth"))
+        {
+            PaintNormalRanges ranges = PaintNormalRanges.Get(mesh.textureAtlas.normalTexture);
+            material.SetFloat("_OcbNormalRangeWidth", ranges != null ? ranges.Texture.width : 0);
+            if (ranges != null) material.SetTexture("_OcbNormalRange", ranges.Texture);
+        }
         if (material.HasProperty("_OcbMosaicLookupSize"))
         {
             Texture2D lookup = PaintTextures.Ready ? GetMosaicLookup(mesh) : null;
@@ -340,6 +351,13 @@ internal static class PaintShader
             Log.Error("[OcbCustomTextures] The selected block paint shader does not support active BC5 normals.");
             return false;
         }
+        if (PaintNormalRanges.Get(mesh.textureAtlas?.normalTexture) != null &&
+            (shader == null || shader.FindPropertyIndex("_OcbNormalRange") < 0 ||
+             shader.FindPropertyIndex("_OcbNormalRangeWidth") < 0))
+        {
+            Log.Error("[OcbCustomTextures] The selected block paint shader does not support active range-remapped BC5 normals.");
+            return false;
+        }
         if (PaintTextures.BankCount > 1) RequireBankSupport();
         SetMaterialShader(mesh, mesh.material, shader);
         SetMaterialShader(mesh, mesh.materialDistant, shader);
@@ -379,6 +397,8 @@ internal static class PaintShader
     }
 
     internal static bool IsEnabled => Enabled;
+    internal static bool IsActiveShader(string name)
+        => Enabled && LoadedShader != null && LoadedShader.name == name;
     internal static string LoadedBundle => LoadedBundlePath;
 
     internal static bool ApplyReload(out bool ready)

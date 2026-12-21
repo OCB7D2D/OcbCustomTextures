@@ -314,8 +314,14 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                 {
                     int globalSlice = bankSize > 0 ? b * bankSize + i : i;
                     var dst = string.Format("{0}/array.{1}.normal.png", path, globalSlice);
-                    if (name == "opaque") DumpTexure(dst, banks[b], i, true,
-                        banks[b].format == TextureFormat.BC5 ? new Func<Color[], Color[]>(UnpackNormalPixelsRG) : UnpackNormalPixels);
+                    if (name == "opaque")
+                    {
+                        PaintNormalRanges ranges = PaintNormalRanges.Get(norm);
+                        Vector4 range = ranges != null ? ranges.Get(globalSlice) : PaintNormalRanges.Identity;
+                        Func<Color[], Color[]> unpack = banks[b].format == TextureFormat.BC5
+                            ? new Func<Color[], Color[]>(pixels => UnpackNormalPixelsRG(pixels, range)) : UnpackNormalPixels;
+                        DumpTexure(dst, banks[b], i, true, unpack);
+                    }
                     else DumpTexure(dst, banks[b], i, true);
                     yield return null;
                 }

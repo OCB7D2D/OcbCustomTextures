@@ -151,8 +151,16 @@ public static class OcbTextureDumper
     // BC5 stores normal X and Y in the red and green channels.
     // Move X to alpha so the standard decoder can reconstruct Z.
     public static Color[] UnpackNormalPixelsRG(Color[] pixels)
+        => UnpackNormalPixelsRG(pixels, new Vector4(0, 0, 1, 1));
+
+    // Restore the per-mosaic XY range before reconstructing the normal.
+    public static Color[] UnpackNormalPixelsRG(Color[] pixels, Vector4 range)
     {
-        for (int i = pixels.Length - 1; i >= 0; i--) pixels[i].a = pixels[i].r;
+        for (int i = pixels.Length - 1; i >= 0; i--)
+        {
+            pixels[i].a = range.x + pixels[i].r * range.z;
+            pixels[i].g = range.y + pixels[i].g * range.w;
+        }
         return UnpackNormalPixels(pixels);
     }
 

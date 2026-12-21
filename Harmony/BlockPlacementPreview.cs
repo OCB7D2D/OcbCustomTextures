@@ -31,6 +31,8 @@ internal static class BlockPlacementPreview
 
     private static readonly Dictionary<RenderDisplacedCube, PreviewAtlas> Atlases =
         new Dictionary<RenderDisplacedCube, PreviewAtlas>();
+    private static readonly HashSet<RenderDisplacedCube> DirectPreviews =
+        new HashSet<RenderDisplacedCube>();
     [ThreadStatic] private static PreviewContext current;
 
     private static bool UsesTextureArray(string name, string suffix)
@@ -89,6 +91,7 @@ internal static class BlockPlacementPreview
     {
         PreviewContext previous = current;
         var context = new PreviewContext { Owner = owner };
+        DirectPreviews.Remove(owner);
         current = context;
         try
         {
@@ -121,7 +124,7 @@ internal static class BlockPlacementPreview
             if (mesh?.material == null || mesh.material.shader == null ||
                 !PaintShader.IsActiveShader(mesh.material.shader.name)) return;
 
-            if (PaintTextures.BankCount <= 1) return;
+            PaintNormalRanges ranges = PaintNormalRanges.Get(mesh.textureAtlas.normalTexture);
             var slices = new List<int>();
             var indices = new Dictionary<int, int>();
             bool needsAtlas = false;
@@ -135,9 +138,14 @@ internal static class BlockPlacementPreview
                     indices.Add(slice, slices.Count);
                     slices.Add(slice);
                 }
-                needsAtlas |= slice >= PaintTextures.BankSize;
+                needsAtlas |= slice >= PaintTextures.BankSize ||
+                    ranges != null && !ranges.Get(slice).Equals(PaintNormalRanges.Identity);
             }
-            if (!needsAtlas) return;
+            if (!needsAtlas)
+            {
+                DirectPreviews.Add(current.Owner);
+                return;
+            }
             if (slices.Count > SystemInfo.maxTextureArraySlices)
                 throw new InvalidOperationException("The block placement preview exceeds the texture array slice limit.");
 
@@ -227,8 +235,18 @@ internal static class BlockPlacementPreview
                 {
                     Texture2DArray source = preview.Sources[channel][i];
                     int local = preview.LocalSlices[channel][i];
-                    for (int mip = 0; mip < preview.Textures[channel].mipmapCount; mip++)
-                        Graphics.CopyTexture(source, local, mip, preview.Textures[channel], i, mip);
+                    PaintNormalRanges ranges = channel == 1 ? PaintNormalRanges.Get(preview.Atlas.normalTexture) : null;
+                    Vector4 range = ranges != null ? ranges.Get(slice) : PaintNormalRanges.Identity;
+                    Texture2D converted = null;
+                    try
+                    {
+                        if (!range.Equals(PaintNormalRanges.Identity))
+                            converted = PaintNormalBC5.ConvertRangeSlice(source, local, range);
+                        for (int mip = 0; mip < preview.Textures[channel].mipmapCount; mip++)
+                            Graphics.CopyTexture(converted != null ? (Texture)converted : source,
+                                converted != null ? 0 : local, mip, preview.Textures[channel], i, mip);
+                    }
+                    finally { if (converted != null) UnityEngine.Object.Destroy(converted); }
                 }
             }
         }
@@ -237,6 +255,8 @@ internal static class BlockPlacementPreview
     internal static void Refresh(int first, int count)
     {
         if (!PaintTextures.Ready) return;
+        foreach (RenderDisplacedCube owner in DirectPreviews) owner.DestroyPreview();
+        DirectPreviews.Clear();
         MeshDescription[] meshes = MeshDescription.meshes;
         MeshDescription mesh = meshes != null && meshes.Length > MeshDescription.MESH_OPAQUE
             ? meshes[MeshDescription.MESH_OPAQUE] : null;
@@ -271,6 +291,7 @@ internal static class BlockPlacementPreview
     {
         private static void Postfix(RenderDisplacedCube __instance)
         {
+            DirectPreviews.Remove(__instance);
             if (!Atlases.TryGetValue(__instance, out PreviewAtlas atlas)) return;
             Atlases.Remove(__instance);
             Destroy(atlas);
@@ -283,6 +304,7 @@ internal static class BlockPlacementPreview
     {
         private static void Prefix()
         {
+            DirectPreviews.Clear();
             foreach (PreviewAtlas atlas in Atlases.Values) Destroy(atlas);
             Atlases.Clear();
         }

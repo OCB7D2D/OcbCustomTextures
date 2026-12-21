@@ -153,25 +153,27 @@ public class OcbCustomTextures : IModApi
     // API signature to support our regular workflow.
     // ####################################################################
 
-    private static readonly HashSet<Texture> RetiredTextures
-        = new HashSet<Texture>();
+    private static readonly Dictionary<int, Texture> RetiredTextures
+        = new Dictionary<int, Texture>();
 
     private static void RetireTexture(Texture texture)
     {
-        RetiredTextures.Add(texture);
+        if (texture == null) return;
+        RetiredTextures[texture.GetInstanceID()] = texture;
     }
 
     /// <summary>Destroys generated textures only after atlas and material references are gone, unless cleanup forces release.</summary>
     internal static void ReleaseRetiredTextures(bool force = false)
     {
-        var expired = new List<Texture>();
-        foreach (Texture texture in RetiredTextures)
+        var expired = new List<int>();
+        foreach (var entry in RetiredTextures)
         {
-            if (!force && IsTextureReferenced(texture)) continue;
-            ReleaseTexture(texture, null, false);
-            expired.Add(texture);
+            Texture texture = entry.Value;
+            if (texture != null && !force && IsTextureReferenced(texture)) continue;
+            if (texture != null) ReleaseTexture(texture, null, false);
+            expired.Add(entry.Key);
         }
-        foreach (Texture texture in expired) RetiredTextures.Remove(texture);
+        foreach (int instanceId in expired) RetiredTextures.Remove(instanceId);
     }
 
     private static bool IsTextureReferenced(Texture texture)
@@ -215,6 +217,7 @@ public class OcbCustomTextures : IModApi
     {
         if (org == cpy) return;
         if (org == null) return;
+        PaintNormalRanges.Release(org as Texture2DArray);
         if (org.name.StartsWith("extended_"))
         {
             UnityEngine.Object.Destroy(org);

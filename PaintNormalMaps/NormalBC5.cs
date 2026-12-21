@@ -12,9 +12,11 @@ internal static class PaintNormalBC5
     private const int BatchSize = 64;
     private static ComputeShader converter;
     internal static ComputeShader Converter => converter;
+    internal static bool RangeAvailable { get; private set; }
 
     internal static bool IsAvailable()
     {
+        RangeAvailable = false;
         if (!PaintShader.IsEnabled || !SystemInfo.supportsComputeShaders ||
             !SystemInfo.supportsAsyncGPUReadback || !SystemInfo.SupportsTextureFormat(TextureFormat.BC5))
         {
@@ -27,9 +29,28 @@ internal static class PaintNormalBC5
         if (converter != null && converter.HasKernel("Encode2D") && converter.HasKernel("EncodeArray") &&
             converter.HasKernel("DecodeMosaic2D") && converter.HasKernel("DecodeMosaicArray") &&
             converter.HasKernel("EncodeMosaicTile") &&
-            (!bilateral || converter.HasKernel("EncodeMosaicBilateral"))) return true;
+            (!bilateral || converter.HasKernel("EncodeMosaicBilateral")))
+        {
+            RangeAvailable = SystemInfo.SupportsTextureFormat(TextureFormat.RGBAFloat) &&
+                PaintShader.SupportsNormalRanges() && converter.HasKernel("PrepareRangeTile") &&
+                converter.HasKernel("ReduceRange") && converter.HasKernel("EncodeRangeTile") &&
+                converter.HasKernel("EncodeRangeArray");
+            if (!RangeAvailable)
+                Log.Warning("[OcbCustomTextures] Range-remapped BC5 normals are unavailable; using ordinary BC5 normals.");
+            return true;
+        }
         Log.Warning("[OcbCustomTextures] BC5 normal converter is unavailable or outdated; rebuild the block paint shader bundle. Keeping the original normal format.");
         return false;
+    }
+
+    private static void EnsureConverter(string kernelName)
+    {
+        if (!SystemInfo.supportsComputeShaders || !SystemInfo.supportsAsyncGPUReadback ||
+            !SystemInfo.SupportsTextureFormat(TextureFormat.BC5))
+            throw new NotSupportedException("BC5 normal conversion is unavailable on this device.");
+        if (converter == null) converter = PaintShader.LoadNormalConverter();
+        if (converter == null || !converter.HasKernel(kernelName))
+            throw new NotSupportedException("The configured block paint shader bundle does not provide BC5 normal conversion kernel " + kernelName + ".");
     }
 
     /// <summary>Converts every DXT5 source bank to BC5 while preserving texture settings, mip counts, and slice order.</summary>
@@ -119,18 +140,42 @@ internal static class PaintNormalBC5
         }
     }
 
-    private static void Encode(Texture source, int firstSlice, int count, int sourceMip,
-        Texture target, int targetSlice, int targetMip)
+    // Re-encode the remapped BC5 slice using its original mosaic range across every mip.
+    internal static Texture2D ConvertRangeSlice(Texture2DArray source, int slice, Vector4 range)
     {
+        if (source == null || source.format != TextureFormat.BC5 || slice < 0 || slice >= source.depth)
+            throw new ArgumentException("Invalid remapped BC5 normal slice.");
+        var result = new Texture2D(source.width, source.height, TextureFormat.BC5, source.mipmapCount > 1, true);
+        try
+        {
+            for (int mip = 0; mip < source.mipmapCount; mip++)
+                Encode(source, slice, 1, mip, result, 0, mip, range);
+            result.Apply(false, true);
+            return result;
+        }
+        catch
+        {
+            UnityEngine.Object.Destroy(result);
+            throw;
+        }
+    }
+
+    private static void Encode(Texture source, int firstSlice, int count, int sourceMip,
+        Texture target, int targetSlice, int targetMip, Vector4? range = null)
+    {
+        string kernelName = range.HasValue ? "EncodeRangeArray" :
+            source is Texture2DArray ? "EncodeArray" : "Encode2D";
+        EnsureConverter(kernelName);
         int width = Math.Max(1, source.width >> sourceMip);
         int height = Math.Max(1, source.height >> sourceMip);
         int blocksX = (width + 3) / 4, blocksY = (height + 3) / 4;
         int blockCount = checked(blocksX * blocksY * count);
         using (var buffer = new ComputeBuffer(blockCount, 16))
         {
-            int kernel = converter.FindKernel(source is Texture2DArray ? "EncodeArray" : "Encode2D");
+            int kernel = converter.FindKernel(kernelName);
             converter.SetTexture(kernel, "Source", source);
             converter.SetBuffer(kernel, "Blocks", buffer);
+            if (range.HasValue) converter.SetVector("NormalRange", range.Value);
             converter.SetInt("Width", width);
             converter.SetInt("Height", height);
             converter.SetInt("Mip", sourceMip);

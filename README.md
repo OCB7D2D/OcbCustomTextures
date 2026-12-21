@@ -309,8 +309,9 @@ by `ct load shader` to release the cached bundle.
 Use `ct load shader [bundle?asset]` to reload the configured shader or temporarily
 select another shader asset for the current graphics API. Any replacement shader
 must support the bank properties and variants when multiple banks are in use and
-`_OcbNormalBC5` when BC5 normals are active. The existing `ct shader reload` and
-`ct shader load` commands remain available.
+`_OcbNormalBC5` when BC5 normals are active. When range-remapped BC5 normals are
+active, it must also support `_OcbNormalRange` and `_OcbNormalRangeWidth`.
+The existing `ct shader reload` and `ct shader load` commands remain available.
 
 Numeric shader properties can be configured globally on `opaque-texture-shader`:
 
@@ -363,14 +364,18 @@ quantized. It requires the updated shader bundle and more GPU work than Gaussian
 If bilateral smoothing is enabled with an outdated bundle, the original normal
 format is retained and a warning is logged.
 
-Immediate smoothing adds to loading time. Deferred smoothing first displays the
-unsmoothed BC5 textures and processes them incrementally afterward; it adds GPU
-work, may cause frame-time spikes, and can visibly change reflections. Reload the
-world after changing the mode. Deferred smoothing logs progress approximately every
-five seconds. The log also reports source loading, initial conversion, and smoothing
-elapsed time and main-thread time. If BC5, compute shaders, GPU
-readback, or the current converter bundle are unavailable, the original format is
-retained and a warning is logged.
+With a compatible shader and converter bundle, BC5 normal maps use improved
+precision across each mosaic. This reduces compression artifacts but cannot
+restore lost source detail. Older bundles fall back to ordinary BC5 with a warning.
+
+Immediate processing adds to loading time. Deferred processing first displays
+ordinary unsmoothed BC5 textures and updates complete mosaics incrementally; it
+adds GPU work, may cause frame-time spikes, and can visibly change reflections.
+With smoothing `off`, range remapping still runs incrementally without smoothing.
+Reload the world after changing the mode. Deferred processing logs progress
+approximately every five seconds.
+If BC5, compute shaders, GPU readback, or the current converter bundle are
+unavailable, the original format is retained and a warning is logged.
 
 ## Block paint texture reloads
 
@@ -406,6 +411,7 @@ the world is reloaded.
 - Improve filtering across block-paint mosaic boundaries.
 - Improve block-paint normal-map detail with BC5 at the same VRAM cost.
 - Smooth BC3 normal sources during BC5 conversion when supported.
+- Improve normal-map detail with mosaic-specific range remapping.
 
 ### Version 0.9.0
 

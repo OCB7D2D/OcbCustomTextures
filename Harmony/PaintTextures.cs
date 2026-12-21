@@ -417,6 +417,7 @@ public static class PaintTextures
         {
             PaintNormalSmoothing.Cancel();
             Ready = false;
+            PaintNormalRanges.Clear();
             PaintMosaicOverrides.Reset();
             PaintUvMappings.Clear();
             paintMappingAtlas = null;
@@ -583,7 +584,8 @@ public static class PaintTextures
             Log.Out("[OcbCustomTextures] Set MOER: {0}", paint.TexSpecular);
             #endif
             paint.ReloadTextureArrays(false);
-            if (smoothing != null && PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Deferred)
+            if (smoothing != null && PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Deferred &&
+                (PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Off || smoothing.Ranges == null))
             {
                 smoothing.Dispose();
                 smoothing = null;
@@ -671,11 +673,18 @@ public static class PaintTextures
     // ####################################################################
     // ####################################################################
 
+    static void DestroyBank(Texture2DArray bank)
+    {
+        if (bank == null) return;
+        PaintNormalRanges.Release(bank);
+        UnityEngine.Object.Destroy(bank);
+    }
+
     static void DestroyBanks(Texture2DArray original, Texture2DArray[] banks)
     {
         if (banks == null) return;
         foreach (Texture2DArray bank in banks)
-            if (bank != null && bank != original) UnityEngine.Object.Destroy(bank);
+            if (bank != null && bank != original) DestroyBank(bank);
     }
 
     static Texture2DArray[] ReplaceExtraBanks(int channel, Texture2DArray[] banks)
@@ -697,8 +706,7 @@ public static class PaintTextures
         if (mesh?.textureAtlas == null || mesh.textureAtlas.diffuseTexture != mesh.TexDiffuse ||
             mesh.textureAtlas.normalTexture != mesh.TexNormal || mesh.textureAtlas.specularTexture != mesh.TexSpecular)
             return;
-        foreach (Texture2DArray bank in RetiredBanks)
-            if (bank != null) UnityEngine.Object.Destroy(bank);
+        foreach (Texture2DArray bank in RetiredBanks) DestroyBank(bank);
         RetiredBanks.Clear();
     }
 
@@ -707,11 +715,10 @@ public static class PaintTextures
         for (int channel = 0; channel < ExtraBanks.Length; channel++)
             for (int i = 1; i < MaxBanks; i++)
             {
-                if (ExtraBanks[channel][i] != null) UnityEngine.Object.Destroy(ExtraBanks[channel][i]);
+                DestroyBank(ExtraBanks[channel][i]);
                 ExtraBanks[channel][i] = null;
             }
-        foreach (Texture2DArray bank in RetiredBanks)
-            if (bank != null) UnityEngine.Object.Destroy(bank);
+        foreach (Texture2DArray bank in RetiredBanks) DestroyBank(bank);
         RetiredBanks.Clear();
     }
 
@@ -815,7 +822,8 @@ public static class PaintTextures
                 Log.Out("[OcbCustomTextures] Patched: {0} ({1} banks)", banks[0], banks.Length);
                 if (smoothing != null)
                 {
-                    if (PaintNormalPipeline.Mode == PaintNormalPipeline.SmoothingMode.Deferred)
+                    if (PaintNormalPipeline.Mode == PaintNormalPipeline.SmoothingMode.Deferred ||
+                        PaintNormalPipeline.Mode == PaintNormalPipeline.SmoothingMode.Off && smoothing.Ranges != null)
                         PaintNormalSmoothing.StartDeferred(smoothing, MeshDescription.meshes[MeshDescription.MESH_OPAQUE]);
                     else smoothing.Dispose();
                     smoothing = null;

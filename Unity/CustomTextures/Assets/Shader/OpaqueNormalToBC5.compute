@@ -4,6 +4,10 @@
 #pragma kernel DecodeMosaic2D SOURCE_2D
 #pragma kernel EncodeMosaicTile SOURCE_MOSAIC
 #pragma kernel EncodeMosaicBilateral SOURCE_MOSAIC
+#pragma kernel PrepareRangeTile SOURCE_MOSAIC
+#pragma kernel ReduceRange SOURCE_MOSAIC
+#pragma kernel EncodeRangeTile SOURCE_MOSAIC
+#pragma kernel EncodeRangeArray SOURCE_ARRAY
 
 #if defined(SOURCE_ARRAY)
 Texture2DArray<float4> Source;
@@ -18,8 +22,14 @@ uint Width, Height, Mip, FirstSlice, BlocksX, BlocksY, OutputOffset;
 // Decode dispatches one 2D texture or FirstSlice of an array into TileIndex.
 // Encode writes one filtered tile into Blocks at OutputOffset (in BC5 blocks).
 RWStructuredBuffer<float2> MosaicPixels;
+RWStructuredBuffer<float2> PreparedPixels;
+RWStructuredBuffer<uint> RangeBounds;
 uint MosaicColumns, MosaicRows, TileIndex;
+uint FilterMode, PixelCount, ReductionWidth;
 float Smoothing;
+float4 NormalRange;
+groupshared float2 RangeMinima[64];
+groupshared float2 RangeMaxima[64];
 
 uint2 EncodeChannel(float values[16])
 {
@@ -97,6 +107,25 @@ void Encode2D(uint3 id : SV_DispatchThreadID)
 #endif
 }
 
+[numthreads(8, 8, 1)]
+void EncodeRangeArray(uint3 id : SV_DispatchThreadID)
+{
+#if defined(SOURCE_ARRAY)
+    if (id.x >= BlocksX || id.y >= BlocksY) return;
+    float xs[16], ys[16];
+    [unroll] for (uint y = 0; y < 4; y++)
+        [unroll] for (uint x = 0; x < 4; x++)
+        {
+            float2 packed = Source.Load(int4(min(id.x * 4 + x, Width - 1),
+                min(id.y * 4 + y, Height - 1), FirstSlice, Mip)).rg;
+            float2 value = NormalRange.xy + packed * NormalRange.zw;
+            xs[y * 4 + x] = value.x;
+            ys[y * 4 + x] = value.y;
+        }
+    Blocks[OutputOffset + id.y * BlocksX + id.x] = uint4(EncodeChannel(xs), EncodeChannel(ys));
+#endif
+}
+
 uint2 MosaicTileOrigin()
 {
     return uint2((TileIndex % MosaicColumns) * Width,
@@ -141,6 +170,35 @@ float3 DecodeNormal(float2 packed)
     float3 normal = float3(xy, sqrt(1.0 - saturate(dot(xy, xy))));
     return normal * rsqrt(max(dot(normal, normal), 1e-8));
 }
+
+float2 GaussianNormal(int2 pos, int2 size, float strength)
+{
+    float2 center = ReadMosaic(pos, size);
+    float2 filtered = center * 4.0;
+    filtered += (ReadMosaic(pos + int2(-1, 0), size) + ReadMosaic(pos + int2(1, 0), size)
+        + ReadMosaic(pos + int2(0, -1), size) + ReadMosaic(pos + int2(0, 1), size)) * 2.0;
+    filtered += ReadMosaic(pos + int2(-1, -1), size) + ReadMosaic(pos + int2(1, -1), size)
+        + ReadMosaic(pos + int2(-1, 1), size) + ReadMosaic(pos + int2(1, 1), size);
+    return lerp(center, filtered * (1.0 / 16.0), strength);
+}
+
+float2 BilateralNormal(int2 pos, int2 size, float strength)
+{
+    float3 center = DecodeNormal(ReadMosaic(pos, size));
+    float3 sum = 0;
+    float totalWeight = 0;
+    [loop] for (int dy = -3; dy <= 3; dy++)
+        [loop] for (int dx = -3; dx <= 3; dx++)
+        {
+            float3 sampleNormal = DecodeNormal(ReadMosaic(pos + int2(dx, dy), size));
+            float3 difference = sampleNormal - center;
+            float weight = exp(-0.125 * (dx * dx + dy * dy) - 81.28125 * dot(difference, difference));
+            sum += sampleNormal * weight;
+            totalWeight += weight;
+        }
+    float3 normal = normalize(lerp(center, sum / totalWeight, strength));
+    return normal.xy * 0.5 + 0.5;
+}
 #endif
 
 [numthreads(8, 8, 1)]
@@ -157,13 +215,7 @@ void EncodeMosaicTile(uint3 id : SV_DispatchThreadID)
         {
             int2 pos = origin + int2(min(id.x * 4 + x, Width - 1),
                 min(id.y * 4 + y, Height - 1));
-            float2 center = ReadMosaic(pos, size);
-            float2 filtered = center * 4.0;
-            filtered += (ReadMosaic(pos + int2(-1, 0), size) + ReadMosaic(pos + int2(1, 0), size)
-                + ReadMosaic(pos + int2(0, -1), size) + ReadMosaic(pos + int2(0, 1), size)) * 2.0;
-            filtered += ReadMosaic(pos + int2(-1, -1), size) + ReadMosaic(pos + int2(1, -1), size)
-                + ReadMosaic(pos + int2(-1, 1), size) + ReadMosaic(pos + int2(1, 1), size);
-            float2 value = lerp(center, filtered * (1.0 / 16.0), strength);
+            float2 value = GaussianNormal(pos, size, strength);
             xs[y * 4 + x] = value.x;
             ys[y * 4 + x] = value.y;
         }
@@ -185,20 +237,70 @@ void EncodeMosaicBilateral(uint3 id : SV_DispatchThreadID)
         {
             int2 pos = origin + int2(min(id.x * 4 + x, Width - 1),
                 min(id.y * 4 + y, Height - 1));
-            float3 center = DecodeNormal(ReadMosaic(pos, size));
-            float3 sum = 0;
-            float totalWeight = 0;
-            [loop] for (int dy = -3; dy <= 3; dy++)
-                [loop] for (int dx = -3; dx <= 3; dx++)
-                {
-                    float3 sampleNormal = DecodeNormal(ReadMosaic(pos + int2(dx, dy), size));
-                    float3 difference = sampleNormal - center;
-                    float weight = exp(-0.125 * (dx * dx + dy * dy) - 81.28125 * dot(difference, difference));
-                    sum += sampleNormal * weight;
-                    totalWeight += weight;
-                }
-            float3 normal = normalize(lerp(center, sum / totalWeight, strength));
-            float2 value = normal.xy * 0.5 + 0.5;
+            float2 value = BilateralNormal(pos, size, strength);
+            xs[y * 4 + x] = value.x;
+            ys[y * 4 + x] = value.y;
+        }
+    Blocks[OutputOffset + id.y * BlocksX + id.x] = uint4(EncodeChannel(xs), EncodeChannel(ys));
+#endif
+}
+
+[numthreads(8, 8, 1)]
+void PrepareRangeTile(uint3 id : SV_DispatchThreadID)
+{
+#if defined(SOURCE_MOSAIC)
+    if (id.x >= Width || id.y >= Height) return;
+    int2 size = int2(Width * MosaicColumns, Height * MosaicRows);
+    int2 pos = int2(MosaicTileOrigin()) + int2(id.xy);
+    float2 value;
+    if (FilterMode == 1) value = GaussianNormal(pos, size, saturate(Smoothing));
+    else if (FilterMode == 2) value = BilateralNormal(pos, size, saturate(Smoothing));
+    else value = ReadMosaic(pos, size);
+    PreparedPixels[pos.y * size.x + pos.x] = saturate(value);
+#endif
+}
+
+[numthreads(64, 1, 1)]
+void ReduceRange(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
+{
+#if defined(SOURCE_MOSAIC)
+    uint pixel = id.x + id.y * ReductionWidth;
+    float2 value = pixel < PixelCount ? PreparedPixels[pixel] : float2(1, 1);
+    RangeMinima[index] = value;
+    RangeMaxima[index] = pixel < PixelCount ? value : float2(0, 0);
+    GroupMemoryBarrierWithGroupSync();
+    for (uint stride = 32; stride > 0; stride >>= 1)
+    {
+        if (index < stride)
+        {
+            RangeMinima[index] = min(RangeMinima[index], RangeMinima[index + stride]);
+            RangeMaxima[index] = max(RangeMaxima[index], RangeMaxima[index + stride]);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (index == 0)
+    {
+        InterlockedMin(RangeBounds[0], RangeMinima[0].x <= 0.0 ? 0 : asuint(RangeMinima[0].x));
+        InterlockedMin(RangeBounds[1], RangeMinima[0].y <= 0.0 ? 0 : asuint(RangeMinima[0].y));
+        InterlockedMax(RangeBounds[2], RangeMaxima[0].x <= 0.0 ? 0 : asuint(RangeMaxima[0].x));
+        InterlockedMax(RangeBounds[3], RangeMaxima[0].y <= 0.0 ? 0 : asuint(RangeMaxima[0].y));
+    }
+#endif
+}
+
+[numthreads(8, 8, 1)]
+void EncodeRangeTile(uint3 id : SV_DispatchThreadID)
+{
+#if defined(SOURCE_MOSAIC)
+    if (id.x >= BlocksX || id.y >= BlocksY) return;
+    uint2 origin = MosaicTileOrigin();
+    uint stride = Width * MosaicColumns;
+    float xs[16], ys[16];
+    [unroll] for (uint y = 0; y < 4; y++)
+        [unroll] for (uint x = 0; x < 4; x++)
+        {
+            uint2 pos = origin + uint2(min(id.x * 4 + x, Width - 1), min(id.y * 4 + y, Height - 1));
+            float2 value = (PreparedPixels[pos.y * stride + pos.x] - NormalRange.xy) / max(NormalRange.zw, 1e-20);
             xs[y * 4 + x] = value.x;
             ys[y * 4 + x] = value.y;
         }

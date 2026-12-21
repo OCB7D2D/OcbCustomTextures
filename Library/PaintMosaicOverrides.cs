@@ -146,6 +146,7 @@ internal static class PaintMosaicOverrides
         ApplyChannel(mesh.textureAtlas.diffuseTexture as Texture2DArray, entry, 0);
         ApplyChannel(mesh.textureAtlas.normalTexture as Texture2DArray, entry, 1);
         ApplyChannel(mesh.textureAtlas.specularTexture as Texture2DArray, entry, 2);
+        PaintTexturePreviews.Refresh(entry.Mosaic.First, entry.Mosaic.Count);
     }
 
     internal static void ApplyChannel(Texture2DArray array, string channel)

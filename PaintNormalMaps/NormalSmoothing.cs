@@ -22,6 +22,7 @@ internal static class PaintNormalSmoothing
         internal readonly Texture2DArray Original;
         internal readonly List<Texture> Owned;
         internal readonly bool[] Invalidated;
+        internal readonly PaintNormalRanges Ranges;
         internal AsyncGPUReadbackRequest Pending;
         internal bool HasPending;
         internal bool ReleaseOriginal;
@@ -35,6 +36,9 @@ internal static class PaintNormalSmoothing
             Original = original;
             Owned = owned;
             Invalidated = new bool[sources.Length];
+            Ranges = PaintNormalRanges.Get(banks[0]);
+            if (Ranges == null && !ReferenceEquals(original, banks[0]) && PaintNormalBC5.RangeAvailable)
+                Ranges = PaintNormalRanges.Create(banks[0], sources.Length);
         }
 
         public void Dispose()
@@ -136,7 +140,7 @@ internal static class PaintNormalSmoothing
         }
     }
 
-    private static List<CustomTexturesReload.Mosaic> GetGroups(MeshDescription mesh, int count)
+    internal static List<CustomTexturesReload.Mosaic> GetGroups(MeshDescription mesh, int count)
     {
         List<CustomTexturesReload.Mosaic> groups = CustomTexturesReload.GetMosaics(mesh);
         var occupied = new bool[count];
@@ -163,6 +167,13 @@ internal static class PaintNormalSmoothing
 
     private static IEnumerator Run(Plan plan, MeshDescription mesh, bool deferred)
     {
+        if (plan.Ranges != null)
+        {
+            IEnumerator ranges = PaintNormalRangeProcessor.Run(plan, mesh, deferred);
+            try { while (ranges.MoveNext()) yield return ranges.Current; }
+            finally { (ranges as IDisposable)?.Dispose(); }
+            yield break;
+        }
         var timer = Stopwatch.StartNew();
         long activeTicks = 0, nextProgress = ProgressIntervalMilliseconds;
         int slices = 0, mosaics = 0, skipped = 0;
