@@ -104,6 +104,9 @@ public static class OcbTextureUtils
     // ####################################################################
 
     public static Texture LoadTexture(string bundle, string asset, out int idx)
+        => LoadTexture(bundle, asset, false, out idx);
+
+    private static Texture LoadTexture(string bundle, string asset, bool linear, out int idx)
     {
         idx = 0; // Unity APIs will accept zero
         string re_rgba = @"^[0-9.:]+$";
@@ -163,7 +166,7 @@ public static class OcbTextureUtils
                 }
                 Color color = new Color(red, green, blue, rgba ? alpha : 1);
                 var tex = new Texture2D(width, height, rgba ?
-                    TextureFormat.RGBA32 : TextureFormat.RGB24, true);
+                    TextureFormat.RGBA32 : TextureFormat.RGB24, true, linear);
                 try
                 {
                     var pixels = tex.GetPixels();
@@ -172,6 +175,7 @@ public static class OcbTextureUtils
                     tex.SetPixels(pixels);
                     tex.Apply(true, false);
                     tex.Compress(true);
+                    tex.Apply(false, false);
                     return tex;
                 }
                 catch
@@ -195,7 +199,74 @@ public static class OcbTextureUtils
     public static Texture LoadTexture(DataLoader.DataPathIdentifier path, out int idx)
         => LoadTexture(path.BundlePath, path.AssetName, out idx);
 
+    /// <summary>Loads one indexed asset from a bundle or standalone texture source.</summary>
+    /// <param name="source">The bundle or standalone source.</param>
+    /// <param name="index">The asset's zero-based index.</param>
+    /// <param name="linear">Whether standalone texture data should be loaded as linear.</param>
+    /// <param name="idx">Receives the texture-array slice when applicable.</param>
+    /// <returns>The loaded texture.</returns>
+    public static Texture LoadTextureSource(TextureAssetUrl source, int index,
+        bool linear, out int idx)
+    {
+        if (source == null)
+            throw new ArgumentNullException(nameof(source));
+        if (index < 0 || index >= source.Assets.Length)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        if (source.Path.IsBundle)
+            return LoadTexture(source.Path.BundlePath, source.Assets[index], out idx);
+        idx = 0;
+        string asset = source.Assets[index];
+        if (Regex.Match(asset, @"^[0-9.:]+$").Success)
+            return LoadTexture(string.Empty, asset, linear, out idx);
+        return source.LoadTexture2D(linear, index);
+    }
+
     // ####################################################################
+    public static Texture2D ConvertStandaloneSource(Texture source,
+        Texture2DArray destination, bool linear, bool normalSource = false)
+    {
+        if (!(source is Texture2D texture) || destination == null)
+            throw new InvalidOperationException("Standalone block paint source must be a single Texture2D.");
+        if (!normalSource && destination.format != TextureFormat.DXT1 && destination.format != TextureFormat.DXT5 &&
+            destination.format != TextureFormat.BC5 && destination.format != TextureFormat.RGB24 &&
+            destination.format != TextureFormat.RGBA32)
+            throw new NotSupportedException("Cannot convert a standalone block paint texture to " + destination.format + ".");
+        GraphicsFormat format = linear ? GraphicsFormat.R8G8B8A8_UNorm : GraphicsFormat.R8G8B8A8_SRGB;
+        RenderTexture active = RenderTexture.active;
+        RenderTexture render = RenderTexture.GetTemporary(destination.width, destination.height, 0, format);
+        Texture2D result = null;
+        try
+        {
+            using (new ResetQualitySettings())
+                Graphics.Blit(texture, render);
+            RenderTexture.active = render;
+            TextureFormat textureFormat = normalSource || destination.format == TextureFormat.DXT5 ||
+                destination.format == TextureFormat.BC5 || destination.format == TextureFormat.RGBA32
+                ? TextureFormat.RGBA32 : TextureFormat.RGB24;
+            result = new Texture2D(destination.width, destination.height, textureFormat,
+                destination.mipmapCount > 1, linear);
+            result.ReadPixels(new Rect(0, 0, destination.width, destination.height), 0, 0, false);
+            result.Apply(true, false);
+            if (!normalSource && (destination.format == TextureFormat.DXT1 || destination.format == TextureFormat.DXT5))
+                result.Compress(true);
+            if (result.mipmapCount < destination.mipmapCount ||
+                (!normalSource && destination.format != TextureFormat.BC5 && result.format != destination.format))
+                throw new NotSupportedException("Standalone block paint conversion did not produce atlas format " + destination.format + ".");
+            result.Apply(false, true);
+            return result;
+        }
+        catch
+        {
+            if (result != null) UnityEngine.Object.Destroy(result);
+            throw;
+        }
+        finally
+        {
+            RenderTexture.active = active;
+            RenderTexture.ReleaseTemporary(render);
+        }
+    }
+
     // ####################################################################
 
     public static Texture2DArray ResizeTextureArray(CommandBuffer cmd, Texture2DArray array,
@@ -281,10 +352,11 @@ public static class OcbTextureUtils
 
     // Reject invalid source slices, formats, or mip dimensions before patching the atlas.
     internal static void ValidatePatchTextureSource(Texture2DArray destination, int slice,
-        Texture texture, int sourceSlice, string sourceName = null, bool convertNormal = false)
+        Texture texture, int sourceSlice, string sourceName = null, bool convertNormal = false,
+        int mipOffset = -1)
     {
         string source = string.IsNullOrEmpty(sourceName) ? string.Empty : " '" + sourceName + "'";
-        int offset = GetMipMapOffset();
+        int offset = mipOffset >= 0 ? mipOffset : GetMipMapOffset();
         if (destination == null || slice < 0 || slice >= destination.depth)
             throw new InvalidOperationException("Invalid block paint destination slice " + slice + ".");
         if (texture == null)
@@ -315,7 +387,7 @@ public static class OcbTextureUtils
     public static void PatchTexture(
         CommandBuffer cmds,
         Texture dst, int dstidx,
-        Texture src, int srcidx = 0)
+        Texture src, int srcidx = 0, int mipOffset = -1)
     {
         if (dst == null || src == null)
         {
@@ -333,7 +405,7 @@ public static class OcbTextureUtils
             Log.Error("[OcbCustomTextures] Can't patch texture: invalid source array index {0}", srcidx);
             return;
         }
-        var offset = GetMipMapOffset();
+        var offset = mipOffset >= 0 ? mipOffset : GetMipMapOffset();
         // Copy all mips individually, could optimize ideal case
         // Given that we don't do this often, not much to gain
         if (offset >= src.mipmapCount)
@@ -342,22 +414,10 @@ public static class OcbTextureUtils
                 offset, src.mipmapCount);
             return;
         }
-        if (dst.isReadable && src.isReadable)
+        for (int m = 0; m < dst.mipmapCount; m++)
         {
-            for (int m = 0; m < dst.mipmapCount; m++)
-            {
-                int sourceMip = Math.Min(offset + m, src.mipmapCount - 1);
-                SetPixelData(GetPixelData(src, srcidx, sourceMip), dst, dstidx, m);
-            }
-            ApplyPixelData(dst, false, false);
-        }
-        else
-        {
-            for (int m = 0; m < dst.mipmapCount; m++)
-            {
-                int sourceMip = Math.Min(offset + m, src.mipmapCount - 1);
-                cmds.CopyTexture(src, srcidx, sourceMip, dst, dstidx, m);
-            }
+            int sourceMip = Math.Min(offset + m, src.mipmapCount - 1);
+            cmds.CopyTexture(src, srcidx, sourceMip, dst, dstidx, m);
         }
     }
 

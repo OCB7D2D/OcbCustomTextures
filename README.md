@@ -248,6 +248,7 @@ textures on the fly in your xml config. I don't really recommend doing it
 for production stuff, as you can easily create those textures also in unity
 and export them properly, to avoid any runtime overhead. But for experimenting
 it can be usefull if you want to play around with various material parameters.
+Generated normal textures use linear color space; albedo and specular use sRGB.
 
 The following will produce a uniform opaque black texture:
 
@@ -472,6 +473,8 @@ the world is reloaded.
 - Smooth reflections on near-mirror metallic surfaces.
 - Add optional per-mosaic normal blur and strength controls.
 - Add per-mosaic normal mip-floor controls.
+- Support standalone PNG files as block-paint texture sources.
+- Match the missing-paint fallback to the albedo atlas format and dimensions.
 
 ### Version 0.9.0
 

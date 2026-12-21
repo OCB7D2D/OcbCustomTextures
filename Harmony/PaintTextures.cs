@@ -867,12 +867,12 @@ public static class PaintTextures
     static Texture2DArray[] ApplyAlbedoTextures(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
         => ApplyTextures(texture, cmds, temporaryTextures, x => x.Albedo,
-            "assets/defaultdiffuse.png", true);
+            "assets/defaultdiffuse.png", true, false);
 
     static Texture2DArray[] ApplyNormalTextures(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
         => ApplyTextures(texture, cmds, temporaryTextures, x => x.Normal,
-            "assets/defaultnormal.png", false);
+            "assets/defaultnormal.png", false, true);
 
     static PaintNormalPipeline.Source[] LoadNormalSources(Texture2DArray original, List<Texture> owned)
     {
@@ -885,29 +885,39 @@ public static class PaintTextures
         int offset = GetMipMapOffset();
         foreach (TextureConfig config in PaintConfigs.Values)
             for (int i = 0; i < config.Length; i++)
-                SetNormalSource(sources, owned, config.tiling.index + i, config.Normal, i, offset);
+                SetNormalSource(sources, owned, original, config.tiling.index + i, config.Normal, i, offset);
         if (MissingPaintTexture.IsRequired)
-            SetNormalSource(sources, owned, builtinPaints + PaintsAdded - 1, null, 0, offset);
+            SetNormalSource(sources, owned, original, builtinPaints + PaintsAdded - 1, null, 0, offset);
         timer.Stop();
         Log.Out("[OcbCustomTextures] Loaded block paint normal sources: {0} slices, {1} ms.", sources.Length, timer.ElapsedMilliseconds);
         return sources;
     }
 
     static void SetNormalSource(PaintNormalPipeline.Source[] sources, List<Texture> owned,
-        int slice, TextureAssetUrl source, int index, int mipOffset)
+        Texture2DArray original, int slice, TextureAssetUrl source, int index, int mipOffset)
     {
-        Texture texture = source != null ? LoadTexture(source.Path.BundlePath, source.Assets[index], out int sourceSlice)
+        Texture texture = source != null ? OcbTextureUtils.LoadTextureSource(source, index, true, out int sourceSlice)
             : LoadTexture(OcbCustomTextures.CommonBundle, "assets/defaultnormal.png", out sourceSlice);
         if (texture != null && source != null && !source.Path.IsBundle) owned.Add(texture);
         if (slice < 0 || slice >= sources.Length || texture == null)
             throw new InvalidOperationException("Missing or invalid block paint normal source for slice " + slice + ".");
+        if (source != null && !source.Path.IsBundle &&
+            (mipOffset >= texture.mipmapCount || texture.mipmapCount - mipOffset < original.mipmapCount ||
+             Math.Max(1, texture.width >> mipOffset) != original.width ||
+             Math.Max(1, texture.height >> mipOffset) != original.height))
+        {
+            texture = OcbTextureUtils.ConvertStandaloneSource(texture, original, true, true);
+            owned.Add(texture);
+            sourceSlice = 0;
+            mipOffset = 0;
+        }
         sources[slice] = new PaintNormalPipeline.Source { Texture = texture, Slice = sourceSlice, MipOffset = mipOffset };
     }
 
     static Texture2DArray[] ApplySpecularTexture(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
         => ApplyTextures(texture, cmds, temporaryTextures, x => x.Specular,
-            "assets/defaultspecular.png", false);
+            "assets/defaultspecular.png", false, false);
 
     // ####################################################################
     // ####################################################################
@@ -915,7 +925,7 @@ public static class PaintTextures
     static Texture2DArray[] ApplyTextures(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures,
         Func<TextureConfig, TextureAssetUrl> lookup, string fallback,
-        bool albedo)
+        bool albedo, bool linear)
     {
         if (PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired)
             return new[] { texture };
@@ -943,16 +953,15 @@ public static class PaintTextures
             foreach (TextureConfig cfg in PaintConfigs.Values)
                 for (int i = 0; i < cfg.Length; i++)
                     PatchTextures(cmds, banks, temporaryTextures, lookup(cfg),
-                        cfg.tiling, i, fallback);
+                        cfg.tiling, i, fallback, linear, linear);
             if (MissingPaintTexture.IsRequired)
             {
                 int slice = builtinPaints + PaintsAdded - 1;
                 if (albedo)
-                    PatchTexture(cmds, banks[slice / BankSize], slice % BankSize,
-                        MissingPaintTexture.GetTexture());
+                    PatchMissingAlbedo(cmds, banks[slice / BankSize], slice % BankSize, temporaryTextures);
                 else
                     PatchTextures(cmds, banks, temporaryTextures, null,
-                        new UVRectTiling { index = slice }, 0, fallback);
+                        new UVRectTiling { index = slice }, 0, fallback, linear, linear);
             }
             return banks;
         }
@@ -966,21 +975,88 @@ public static class PaintTextures
     // ####################################################################
     // ####################################################################
 
+    static void PatchMissingAlbedo(CommandBuffer cmds, Texture2DArray destination,
+        int slice, List<Texture> temporaryTextures)
+    {
+        Texture2D source = MissingPaintTexture.GetTexture();
+        int offset = GetMipMapOffset();
+        if (offset < 0)
+            throw new InvalidOperationException("Invalid block paint texture quality mip offset.");
+        if (offset >= source.mipmapCount || source.mipmapCount - offset < destination.mipmapCount ||
+            source.format != destination.format ||
+            Math.Max(1, source.width >> offset) != destination.width ||
+            Math.Max(1, source.height >> offset) != destination.height)
+        {
+            source = OcbTextureUtils.ConvertStandaloneSource(source, destination, false);
+            temporaryTextures.Add(source);
+            offset = 0;
+        }
+        ValidatePatchTextureSource(destination, slice, source, 0, "generated missing paint", false, offset);
+        PatchTexture(cmds, destination, slice, source, 0, offset);
+    }
+
     static void PatchTextures(CommandBuffer cmds, Texture2DArray[] banks,
         List<Texture> temporaryTextures, TextureAssetUrl src,
-        UVRectTiling tiling, int i, string fallback)
+        UVRectTiling tiling, int i, string fallback, bool linear, bool convertNormal)
     {
         if (src == null && string.IsNullOrEmpty(fallback)) return;
-        var tex = src != null ? LoadTexture(src.Path.BundlePath, src.Assets[i], out int srcidx)
+        var tex = src != null ? OcbTextureUtils.LoadTextureSource(src, i, linear, out int srcidx)
             : LoadTexture(OcbCustomTextures.CommonBundle, fallback, out srcidx);
         if (tex != null && src != null && !src.Path.IsBundle)
             temporaryTextures.Add(tex);
         int virtualSlice = tiling.index + i;
         Texture2DArray destination = banks[virtualSlice / BankSize];
         int slice = virtualSlice % BankSize;
+        bool destinationMatched = tex is Texture2D exact &&
+            exact.format == destination.format && exact.width == destination.width &&
+            exact.height == destination.height && exact.mipmapCount == destination.mipmapCount;
+        if (tex != null && src != null && !src.Path.IsBundle)
+        {
+            if (convertNormal && !destinationMatched && destination.format == TextureFormat.BC5)
+            {
+                Texture sourceForConversion = tex;
+                if (tex is Texture2D standaloneNormal)
+                {
+                    Texture2D resized = OcbTextureUtils.ConvertStandaloneSource(standaloneNormal,
+                        destination, true);
+                    temporaryTextures.Add(resized);
+                    sourceForConversion = resized;
+                }
+                Texture2D converted = PaintNormalBC5.ConvertPatch(sourceForConversion, 0,
+                    destination.width, destination.height, destination.mipmapCount, 0);
+                temporaryTextures.Add(converted);
+                tex = converted;
+                srcidx = 0;
+                destinationMatched = true;
+            }
+            else if (tex is Texture2D standalone &&
+                (standalone.format != destination.format || standalone.width != destination.width ||
+                 standalone.height != destination.height || standalone.mipmapCount != destination.mipmapCount))
+            {
+                Texture2D converted = OcbTextureUtils.ConvertStandaloneSource(tex, destination, linear);
+                temporaryTextures.Add(converted);
+                tex = converted;
+                srcidx = 0;
+                destinationMatched = true;
+            }
+        }
+        if (convertNormal && !destinationMatched && destination.format == TextureFormat.BC5 && tex != null)
+        {
+            int mipOffset = OcbTextureUtils.GetMipMapOffset();
+            if (tex.width == destination.width && tex.height == destination.height)
+                mipOffset = 0;
+            OcbTextureUtils.ValidatePatchTextureSource(destination, slice, tex, srcidx,
+                src != null ? src.Assets[i] : fallback, true, mipOffset);
+            Texture2D converted = PaintNormalBC5.ConvertPatch(tex, srcidx,
+                destination.width, destination.height, destination.mipmapCount, mipOffset);
+            temporaryTextures.Add(converted);
+            tex = converted;
+            srcidx = 0;
+            destinationMatched = true;
+        }
         ValidatePatchTextureSource(destination, slice, tex, srcidx,
-            src != null ? src.Assets[i] : fallback);
-        PatchTexture(cmds, destination, slice, tex, srcidx);
+            src != null ? src.Assets[i] : fallback, false, destinationMatched ? 0 : -1);
+        PatchTexture(cmds, destination, slice, tex, srcidx, destinationMatched ? 0 : -1);
     }
 
     // ####################################################################

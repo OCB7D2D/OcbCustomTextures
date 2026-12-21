@@ -480,26 +480,54 @@ internal static class CustomTexturesReload
     {
         Texture2DArray destination = PaintTextures.GetSlice(atlas, channel, virtualSlice, out int slice);
         Texture texture = source != null
-            ? OcbTextureUtils.LoadTexture(source.Path.BundlePath, source.Assets[index], out int sourceSlice)
+            ? OcbTextureUtils.LoadTextureSource(source, index, channel == 1, out int sourceSlice)
             : OcbTextureUtils.LoadTexture(OcbCustomTextures.CommonBundle, fallback, out sourceSlice);
         if (texture != null && source != null && !source.Path.IsBundle) temporary.Add(texture);
-        bool convert = channel == 1 && destination.format == TextureFormat.BC5 && texture != null &&
+        bool destinationMatched = texture is Texture2D exact &&
+            exact.format == destination.format && exact.width == destination.width &&
+            exact.height == destination.height && exact.mipmapCount == destination.mipmapCount;
+        if (texture is Texture2D standalone && source != null && !source.Path.IsBundle)
+        {
+            if (channel == 1 && destination.format == TextureFormat.BC5 && !destinationMatched)
+            {
+                Texture2D resized = OcbTextureUtils.ConvertStandaloneSource(standalone,
+                    destination, true);
+                temporary.Add(resized);
+                texture = PaintNormalBC5.ConvertPatch(resized, 0,
+                    destination.width, destination.height, destination.mipmapCount, 0);
+                temporary.Add(texture);
+                sourceSlice = 0;
+            }
+            else if (standalone.format != destination.format || standalone.width != destination.width ||
+                standalone.height != destination.height || standalone.mipmapCount != destination.mipmapCount)
+            {
+                texture = OcbTextureUtils.ConvertStandaloneSource(standalone, destination, channel == 1);
+                temporary.Add(texture);
+                sourceSlice = 0;
+            }
+            destinationMatched = texture is Texture2D converted &&
+                converted.format == destination.format && converted.width == destination.width &&
+                converted.height == destination.height && converted.mipmapCount == destination.mipmapCount;
+        }
+        bool convertNormal = !destinationMatched && channel == 1 && destination.format == TextureFormat.BC5 && texture != null &&
             GraphicsFormatUtility.GetLinearFormat(texture.graphicsFormat) != GraphicsFormatUtility.GetLinearFormat(destination.graphicsFormat);
         OcbTextureUtils.ValidatePatchTextureSource(destination, slice, texture, sourceSlice,
-            source != null ? source.Assets[index] : fallback, convert);
+            source != null ? source.Assets[index] : fallback, convertNormal,
+            destinationMatched ? 0 : -1);
         if (normalSources != null)
             normalSources[virtualSlice] = new PaintNormalPipeline.Source
-                { Texture = texture, Slice = sourceSlice, MipOffset = OcbTextureUtils.GetMipMapOffset() };
-        if (convert)
+                { Texture = texture, Slice = sourceSlice, MipOffset = destinationMatched ? 0 : OcbTextureUtils.GetMipMapOffset() };
+        if (convertNormal)
         {
             using (new OcbTextureUtils.ResetQualitySettings())
                 texture = PaintNormalBC5.ConvertPatch(texture, sourceSlice, destination.width,
                     destination.height, destination.mipmapCount, OcbTextureUtils.GetMipMapOffset());
             temporary.Add(texture);
             sourceSlice = 0;
+            destinationMatched = true;
         }
         copies.Add(new TextureCopy { Destination = destination, Slice = slice, Source = texture,
-            SourceSlice = sourceSlice, QualityMatched = convert });
+            SourceSlice = sourceSlice, QualityMatched = destinationMatched });
     }
 
     // ####################################################################

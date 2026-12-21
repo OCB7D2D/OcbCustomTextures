@@ -34,9 +34,11 @@ public class TextureAssetUrl
     // ####################################################################
     // ####################################################################
 
-    public Texture2D LoadTexture2D() => LoadTexture2D(false);
+    public Texture2D LoadTexture2D() => LoadTexture2D(false, 0);
 
-    public Texture2D LoadTexture2D(bool linear)
+    public Texture2D LoadTexture2D(bool linear) => LoadTexture2D(linear, 0);
+
+    public Texture2D LoadTexture2D(bool linear, int index)
     {
         if (Path.IsBundle)
         {
@@ -48,13 +50,15 @@ public class TextureAssetUrl
             // Load texture from image file directly
             // Not recommended at all to do it this way!
             // May or may not work, so beware!
-            var data = File.ReadAllBytes(Assets[0]);
+            if (index < 0 || index >= Assets.Length)
+                throw new ArgumentOutOfRangeException(nameof(index));
+            var data = File.ReadAllBytes(Assets[index]);
             var tex = new Texture2D(2, 2, TextureFormat.RGBA32, true, linear);
             try
             {
                 if (!tex.LoadImage(data))
                     throw new InvalidDataException(
-                        $"Unable to decode texture image '{Assets[0]}'.");
+                        $"Unable to decode texture image '{Assets[index]}'.");
                 return tex;
             }
             catch
