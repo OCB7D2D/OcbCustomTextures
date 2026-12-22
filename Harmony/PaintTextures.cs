@@ -9,7 +9,12 @@ using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
 using static OcbTextureUtils;
 
-public static class OpaqueTextures
+/// <summary>
+/// Parses custom paint definitions and patches their UVs and channel textures
+/// into the game atlas. It also manages stable IDs, extra texture banks, and
+/// normal-map conversion so content packs can exceed vanilla atlas limits.
+/// </summary>
+public static class PaintTextures
 {
 
     // ####################################################################
@@ -17,12 +22,12 @@ public static class OpaqueTextures
 
     // Store configs after initial parsing for later use
     // We parse once and use it when texture quality changes
-    static readonly Dictionary<string, TextureConfig> OpaqueConfigs
+    static readonly Dictionary<string, TextureConfig> PaintConfigs
         = new Dictionary<string, TextureConfig>();
 
     // Need to count this seperately, as we may add multiple
-    // texture tiles for one given opaque paint texture.
-    static int OpaquesAdded = 0;
+    // texture tiles for one given block paint texture.
+    static int PaintsAdded = 0;
 
     // UvMap to resolve any block texture reference
     // Used to replace texture string ids in xml config
@@ -30,20 +35,20 @@ public static class OpaqueTextures
         => OcbCustomTextures.UvMap;
 
     // ####################################################################
-    // Parse the opaque paint/texture configs
+    // Parse the block paint/texture configs
     // ####################################################################
 
-    static void ParseOpaqueConfig(XElement root)
+    static void ParsePaintConfig(XElement root)
     {
         UvMap.Clear();
-        OpaquesAdded = 0;
-        OpaqueConfigs.Clear();
+        PaintsAdded = 0;
+        PaintConfigs.Clear();
         foreach (XElement el in root.Elements())
         {
             if (el.Name != "opaque") continue;
             var props = OcbCustomTextures.GetDynamicProperties(el);
             var texture = new TextureConfig(el, props);
-            OpaqueConfigs[texture.ID] = texture;
+            PaintConfigs[texture.ID] = texture;
         }
     }
 
@@ -52,11 +57,12 @@ public static class OpaqueTextures
 
     // Hook into xml reader for paintings, but will need to wait
     // until the original coroutine is finished (see hook below)
+    /// <summary>Parses and validates custom paint definitions before vanilla allocates block texture IDs and atlas slices.</summary>
     [HarmonyPatch(typeof(BlockTexturesFromXML), "CreateBlockTextures")]
     public class BlockTexturesFromXMLCreateBlockTexturesPrefix
     {
         public static void Prefix(XmlFile _xmlFile)
-            => ParseOpaqueConfig(_xmlFile.XmlDoc.Root);
+            => ParsePaintConfig(_xmlFile.XmlDoc.Root);
     }
 
     // ####################################################################
@@ -91,25 +97,25 @@ public static class OpaqueTextures
 
     // Only get this number once, before we applied any patches
     // Later on we can't get this again as we free original array
-    static int builtinOpaques = -1;
+    static int builtinPaints = -1;
 
     // Hooked via `BlockTexturesFromXML.CreateBlockTextures`
-    static void InitOpaqueConfig()
+    static void InitPaintConfig()
     {
-        var opaque = MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
+        var paint = MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
         if (opaque == null) throw new Exception("MESH MISSING");
-        var atlas = opaque.textureAtlas as TextureAtlasBlocks;
+        var atlas = paint.textureAtlas as TextureAtlasBlocks;
         if (atlas == null) throw new Exception("INVALID ATLAS TYPE");
-        var opaqueAtlas = atlas;
-        if (builtinOpaques == -1)
+        var paintAtlas = atlas;
+        if (builtinPaints == -1)
         {
-            if (opaqueAtlas.diffuseTexture is Texture2DArray albedo)
-                builtinOpaques = albedo.depth;
+            if (paintAtlas.diffuseTexture is Texture2DArray albedo)
+                builtinPaints = albedo.depth;
             else
                 throw new Exception("Albedo not a texture2Darray!");
         }
         // ToDo: Resize UvMapping in once go here!?
-        foreach (TextureConfig cfg in OpaqueConfigs.Values)
+        foreach (TextureConfig cfg in PaintConfigs.Values)
         {
             if (long.TryParse(cfg.ID, System.Globalization.NumberStyles.Integer,
                 System.Globalization.CultureInfo.InvariantCulture, out long idx))
@@ -134,7 +140,7 @@ public static class OpaqueTextures
                         cfg.PaintCost, "PaintCost must be between 0 and 65535.");
 
                 // Create new texture and assign new index
-                cfg.tiling.index = builtinOpaques + OpaquesAdded;
+                cfg.tiling.index = builtinPaints + PaintsAdded;
                 var data = new BlockTextureData
                 {
                     Name = cfg.Name,
@@ -142,11 +148,11 @@ public static class OpaqueTextures
                     Hidden = cfg.Hidden,
                     SortIndex = (byte)cfg.SortIndex,
                     PaintCost = (ushort)cfg.PaintCost,
-                    TextureID = PatchAtlasBlocks(opaque, cfg),
+                    TextureID = PatchAtlasBlocks(paint, cfg),
                     LocalizedName = Localization.Get(cfg.Name),
                     ID = GetFreePaintID()
                 };
-                OpaquesAdded += cfg.Length;
+                PaintsAdded += cfg.Length;
                 // Assign to static BlockTextureData.list
                 // BlockTextureData.list[data.ID] = data;
                 data.Init(); // does exactly the same
@@ -154,12 +160,13 @@ public static class OpaqueTextures
         }
         // Patch textures right away
         // Re-Do when options change
-        PatchCustomOpaques();
+        PatchCustomPaints();
     }
 
     // ####################################################################
     // ####################################################################
 
+    /// <summary>Hooks the generated XML-loading coroutine so paint initialization runs after vanilla creates its atlas.</summary>
     [HarmonyPatch] static class BlockTexturesFromXMLCreateBlockTexturesHook
     {
 
@@ -178,26 +185,26 @@ public static class OpaqueTextures
             var codes = new List<CodeInstruction>(instructions);
             // Execute our static function to do our thing
             codes.Insert(codes.Count - 1, CodeInstruction.Call(
-                typeof(OpaqueTextures), "InitOpaqueConfig"));
+                typeof(PaintTextures), "InitPaintConfig"));
             // Return new IL codes
             return codes;
         }
     }
 
     // ####################################################################
-    // Patch all opaque textures after everything was loaded.
+    // Patch all block paint textures after everything was loaded.
     // Unfortunately this may mean it needs to be sent "twice"
     // to the GPU, although overhead for it should be minimal.
     // ####################################################################
 
-    private static void PatchCustomOpaques()
+    private static void PatchCustomPaints()
     {
-        if (OpaqueConfigs.Count == 0) return;
+        if (PaintConfigs.Count == 0) return;
         if (GameManager.IsDedicatedServer) return;
-        var opaque = MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
+        var paint = MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
         // ToDo: Resize UvMapping in once go here!?
         if (opaque == null) throw new Exception("MESH MISSING");
-        var atlas = opaque.textureAtlas as TextureAtlasBlocks;
+        var atlas = paint.textureAtlas as TextureAtlasBlocks;
         if (atlas == null) throw new Exception("INVALID ATLAS TYPE");
         if (!(atlas.diffuseTexture is Texture2DArray albedo2Darr))
             throw new Exception("Albedo not a texture2Darray!");
@@ -231,29 +238,29 @@ public static class OpaqueTextures
                 TryGetAdditionalTextureArrayBytes(
                     spec2Darr, spec2Dcpy, out specularAddedBytes);
 
-            opaque.TexDiffuse = atlas.diffuseTexture = albedo2Dcpy;
-            opaque.TexNormal = atlas.normalTexture = norm2Dcpy;
-            opaque.TexSpecular = atlas.specularTexture = spec2Dcpy;
+            paint.TexDiffuse = atlas.diffuseTexture = albedo2Dcpy;
+            paint.TexNormal = atlas.normalTexture = norm2Dcpy;
+            paint.TexSpecular = atlas.specularTexture = spec2Dcpy;
             installed = true;
             if (estimated)
             {
                 long totalAddedBytes = albedoAddedBytes + normalAddedBytes +
                     specularAddedBytes;
-                Log.Out("Custom opaque textures add an estimated {0:F2} MiB of GPU texture storage (albedo {1:F2}, normal {2:F2}, specular {3:F2} MiB).",
+                Log.Out("Custom block paint textures add an estimated {0:F2} MiB of GPU texture storage (albedo {1:F2}, normal {2:F2}, specular {3:F2} MiB).",
                     ToMiB(totalAddedBytes), ToMiB(albedoAddedBytes),
                     ToMiB(normalAddedBytes), ToMiB(specularAddedBytes));
             }
             else
-                Log.Warning("Could not estimate GPU texture storage for custom opaque textures.");
+                Log.Warning("Could not estimate GPU texture storage for custom block paint textures.");
 
             // Post patch, since our xml config is loaded too late
             OcbCustomTextures.ReleaseTexture(albedo2Darr, albedo2Dcpy);
-            Log.Out("Set Opaque albedo: {0}", opaque.TexDiffuse);
+            Log.Out("Set Opaque albedo: {0}", paint.TexDiffuse);
             OcbCustomTextures.ReleaseTexture(norm2Darr, norm2Dcpy);
-            Log.Out("Set Opaque normal: {0}", opaque.TexNormal);
+            Log.Out("Set Opaque normal: {0}", paint.TexNormal);
             OcbCustomTextures.ReleaseTexture(spec2Darr, spec2Dcpy);
-            Log.Out("Set Opaque MOER: {0}", opaque.TexSpecular);
-            opaque.ReloadTextureArrays(false);
+            Log.Out("Set Opaque MOER: {0}", paint.TexSpecular);
+            paint.ReloadTextureArrays(false);
         }
         finally
         {
@@ -277,6 +284,7 @@ public static class OpaqueTextures
     // needed to decide first which textures are to be added or not.
     // ####################################################################
 
+    /// <summary>Applies custom channel textures after each atlas array reload, including in-game quality changes.</summary>
     [HarmonyPatch]
     static class MeshDescriptionLoadSingleArray
     {
@@ -300,13 +308,13 @@ public static class OpaqueTextures
                 if (!(codes[i].operand is FieldInfo field)) continue;
                 if (field.Name == "TexDiffuse")
                     codes.Insert(i++, CodeInstruction.Call(
-                        typeof(OpaqueTextures), "PatchAlbedo"));
+                        typeof(PaintTextures), "PatchAlbedo"));
                 else if (field.Name == "TexNormal")
                     codes.Insert(i++, CodeInstruction.Call(
-                        typeof(OpaqueTextures), "PatchNormal"));
+                        typeof(PaintTextures), "PatchNormal"));
                 else if (field.Name == "TexSpecular")
                     codes.Insert(i++, CodeInstruction.Call(
-                        typeof(OpaqueTextures), "PatchSpecular"));
+                        typeof(PaintTextures), "PatchSpecular"));
             }
             return codes;
         }
@@ -375,7 +383,7 @@ public static class OpaqueTextures
         Func<Texture2DArray, CommandBuffer, List<Texture>, Texture2DArray> apply,
         string channel)
     {
-        if (OpaqueConfigs.Count == 0) return texture;
+        if (PaintConfigs.Count == 0) return texture;
         if (GameManager.IsDedicatedServer) return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
         using (ResetQualitySettings reset = new ResetQualitySettings())
@@ -393,10 +401,10 @@ public static class OpaqueTextures
                 OcbCustomTextures.ReleaseTexture(texture, patched);
                 installed = true;
                 if (!estimated)
-                    Log.Warning("Could not estimate GPU texture storage for custom opaque {0} atlas.",
+                    Log.Warning("Could not estimate GPU texture storage for custom block paint {0} atlas.",
                         channel);
                 else if (addedBytes > 0)
-                    Log.Out("Custom opaque {0} atlas adds an estimated {1:F2} MiB of GPU texture storage.",
+                    Log.Out("Custom block paint {0} atlas adds an estimated {1:F2} MiB of GPU texture storage.",
                         channel, ToMiB(addedBytes));
                 Log.Out("[OcbCustomTextures] Patched: {0}", patched);
                 return patched;
@@ -437,14 +445,14 @@ public static class OpaqueTextures
         CommandBuffer cmds, List<Texture> temporaryTextures,
         Func<TextureConfig, TextureAssetUrl> lookup, string fallback)
     {
-        if (OpaqueConfigs.Count == 0) return texture;
+        if (PaintConfigs.Count == 0) return texture;
         if (GameManager.IsDedicatedServer) return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
         var copy = ResizeTextureArray(cmds, texture,
-            texture.depth + OpaquesAdded, true, true);
+            texture.depth + PaintsAdded, true, true);
         try
         {
-            foreach (TextureConfig cfg in OpaqueConfigs.Values)
+            foreach (TextureConfig cfg in PaintConfigs.Values)
                 for (int i = 0; i < cfg.Length; i += 1)
                     PatchTextures(cmds, copy, temporaryTextures, lookup(cfg),
                         cfg.tiling, i, fallback);

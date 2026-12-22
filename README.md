@@ -1,7 +1,7 @@
 # OCB Core Mod for Custom Texture Atlas  - 7 Days to Die (V3.4) Addon
 
 This mod doesn't do much on it's own, but it allows other mods to
-add custom (opaque) block paints and grass/plant textures.
+add custom block paints and grass/plant textures.
 
 See demo mods some sample configs and resources!
 
@@ -102,7 +102,7 @@ present, `Albedo` takes precedence.
 </append></configs>
 ```
 
-#### High resolution opaque block textures
+#### High resolution block paint textures
 
 Although the texture array only supports 512x512 textures, the game
 supports to have multiple textures to span over multiple blocks. This
@@ -129,7 +129,7 @@ To use custom textures in predefined blocks, use this syntax:
 These blocks can then be used in your prefabs or to be built by users directly.
 This is much more efficient than creating new block meshes for your overhauls.
 
-#### Overwrite existing opaque block/paint textures
+#### Overwrite existing block paint textures
 
 To overwrite any existing texture in the atlas, you just need to
 define the id as the number of the texture ID you want overwritten:
@@ -137,7 +137,7 @@ E.g. `<opaque id="65" ... >` to overwrite `Plywood` textures.
 
 ### Optional PBR Standard shader packing format
 
-The shader for the opaque blocks additionally can use another optional
+The shader for the painted blocks additionally can use another optional
 texture named "Specular". Unfortunately that name was inherited from vanilla
 7D2D, as it seems to actually be a PBR (metallic/roughness/AO) setup instead.
 
@@ -165,7 +165,7 @@ with your albedo texture and mark the emissive parts in the blue channel.
 
 ### Generate "specular" texture (Metallic/AO/Emission/Roughness)
 
-It's recommended to provide all three textures for an opaque block paint.
+It's recommended to provide all three textures for a block paint.
 This is most important for albedo and for the normal texture, although you
 may also use a uniform color texture for Albedo. Most material textures you
 find on the net will provide at least those two, but sometimes they're missing

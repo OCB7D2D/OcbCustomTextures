@@ -22,7 +22,7 @@ public class TextureConfig
     // Key into the translation CSV
     public string Name;
 
-    // Paint cost only usefull for opaques
+    // Paint cost only usefull for block paints
     // Just ignored for any other mesh type
     public int PaintCost = 1;
 
@@ -51,7 +51,7 @@ public class TextureConfig
     public TextureAssetUrl Normal;
     public TextureAssetUrl Specular;
 
-    // Number of texture slots (for opaques)
+    // Number of texture slots (for block paints)
     // Some mesh atlases support texture tiling
     // Can be used to basically get 1k textures
     public readonly int Length;

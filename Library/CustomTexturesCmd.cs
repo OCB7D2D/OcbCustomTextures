@@ -111,7 +111,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
             for (int i = 0; i < norm.depth; i++)
             {
                 var dst = string.Format("{0}/array.{1}.normal.png", path, i);
-                // Opaque atlas seems to not use unity normal packing!?
+                // Block paint atlas seems to not use unity normal packing!?
                 if (name == "opaque") DumpTexure(dst, norm, i, true, UnpackNormalPixels);
                 else DumpTexure(dst, norm, i, true);
             }
