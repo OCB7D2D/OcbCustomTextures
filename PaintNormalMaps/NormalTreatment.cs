@@ -15,11 +15,13 @@ internal static class PaintNormalTreatment
         internal string Id;
         internal float Blur;
         internal float Strength;
+        internal float MipFloor;
+        internal bool ApplyTreatment;
     }
 
     private static readonly List<Settings> definitions = new List<Settings>();
     private static readonly Dictionary<int, Settings> mosaics = new Dictionary<int, Settings>();
-    internal static bool Configured => definitions.Count != 0;
+    internal static bool Configured => definitions.Exists(settings => settings.ApplyTreatment);
 
     internal static void Reset()
     {
@@ -35,13 +37,17 @@ internal static class PaintNormalTreatment
             string id = (string)element.Attribute("id");
             string blur = (string)element.Attribute("blur");
             string strength = (string)element.Attribute("strength");
+            string mipFloor = (string)element.Attribute("mip-floor");
+            float parsedMipFloor = 0f;
             if (string.IsNullOrWhiteSpace(id) ||
                 !float.TryParse(blur, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsedBlur) ||
                 float.IsNaN(parsedBlur) || float.IsInfinity(parsedBlur) || parsedBlur < 0 || parsedBlur > 32 ||
                 !float.TryParse(strength, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsedStrength) ||
-                float.IsNaN(parsedStrength) || float.IsInfinity(parsedStrength) || parsedStrength < 0 || parsedStrength > 1)
-                throw new InvalidOperationException("Block paint normal treatment requires an id, blur from 0 to 32, and strength from 0 to 1.");
-            definitions.Add(new Settings { Id = id, Blur = parsedBlur, Strength = parsedStrength });
+                float.IsNaN(parsedStrength) || float.IsInfinity(parsedStrength) || parsedStrength < 0 || parsedStrength > 1 ||
+                (mipFloor != null && (!float.TryParse(mipFloor, NumberStyles.Float, CultureInfo.InvariantCulture, out parsedMipFloor) ||
+                    float.IsNaN(parsedMipFloor) || float.IsInfinity(parsedMipFloor) || parsedMipFloor < 0 || parsedMipFloor > 32)))
+                throw new InvalidOperationException("Block paint normal treatment requires an id, blur from 0 to 32, strength from 0 to 1, and mip-floor from 0 to 32.");
+            definitions.Add(new Settings { Id = id, Blur = parsedBlur, Strength = parsedStrength, MipFloor = parsedMipFloor, ApplyTreatment = true });
         }
     }
 
@@ -49,28 +55,38 @@ internal static class PaintNormalTreatment
     {
         bool hasBlur = props.Values.TryGetValue("NormalBlur", out string blur);
         bool hasStrength = props.Values.TryGetValue("NormalStrength", out string strength);
-        if (!hasBlur && !hasStrength) return;
+        bool hasMipFloor = props.Values.TryGetValue("NormalMipFloor", out string mipFloor);
+        if (!hasBlur && !hasStrength && !hasMipFloor) return;
 
         string id = (string)element.Attribute("id");
-        float parsedBlur = 0f, parsedStrength = 1f;
+        float parsedBlur = 0f, parsedStrength = 1f, parsedMipFloor = 0f;
         if (string.IsNullOrWhiteSpace(id) ||
             (hasBlur && (!float.TryParse(blur, NumberStyles.Float, CultureInfo.InvariantCulture, out parsedBlur) ||
                 float.IsNaN(parsedBlur) || float.IsInfinity(parsedBlur) || parsedBlur < 0 || parsedBlur > 32)) ||
             (hasStrength && (!float.TryParse(strength, NumberStyles.Float, CultureInfo.InvariantCulture, out parsedStrength) ||
-                float.IsNaN(parsedStrength) || float.IsInfinity(parsedStrength) || parsedStrength < 0 || parsedStrength > 1)))
-            throw new InvalidOperationException("Block paint normal treatment requires an id, NormalBlur from 0 to 32, and NormalStrength from 0 to 1.");
-        definitions.Add(new Settings { Id = id, Blur = parsedBlur, Strength = parsedStrength });
+                float.IsNaN(parsedStrength) || float.IsInfinity(parsedStrength) || parsedStrength < 0 || parsedStrength > 1)) ||
+            (hasMipFloor && (!float.TryParse(mipFloor, NumberStyles.Float, CultureInfo.InvariantCulture, out parsedMipFloor) ||
+                float.IsNaN(parsedMipFloor) || float.IsInfinity(parsedMipFloor) || parsedMipFloor < 0 || parsedMipFloor > 32)))
+            throw new InvalidOperationException("Block paint normal treatment requires an id, NormalBlur from 0 to 32, NormalStrength from 0 to 1, and NormalMipFloor from 0 to 32.");
+        definitions.Add(new Settings
+        {
+            Id = id,
+            Blur = parsedBlur,
+            Strength = parsedStrength,
+            MipFloor = parsedMipFloor,
+            ApplyTreatment = hasBlur || hasStrength
+        });
     }
 
     internal static bool IsTreatmentOnly(XElement element, DynamicProperties props)
     {
         if (props.Contains("Albedo") || props.Contains("Diffuse") ||
-            (!props.Contains("NormalBlur") && !props.Contains("NormalStrength")) ||
+            (!props.Contains("NormalBlur") && !props.Contains("NormalStrength") && !props.Contains("NormalMipFloor")) ||
             !int.TryParse((string)element.Attribute("id"), NumberStyles.None, CultureInfo.InvariantCulture, out _))
             return false;
 
         foreach (var property in props.Values)
-            if (property.Key != "NormalBlur" && property.Key != "NormalStrength")
+            if (property.Key != "NormalBlur" && property.Key != "NormalStrength" && property.Key != "NormalMipFloor")
                 throw new InvalidOperationException("Treatment-only block paint entries cannot specify property " + property.Key + ".");
         foreach (XAttribute attribute in element.Attributes())
             if (attribute.Name != "id")
@@ -113,4 +129,10 @@ internal static class PaintNormalTreatment
 
     internal static Settings Get(int first)
         => mosaics.TryGetValue(first, out Settings settings) ? settings : null;
+
+    internal static Settings GetTreatment(int first)
+    {
+        Settings settings = Get(first);
+        return settings != null && settings.ApplyTreatment ? settings : null;
+    }
 }

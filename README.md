@@ -398,12 +398,28 @@ all variation. Either property may be omitted; their defaults are 0 and 1,
 respectively. No treatments are enabled by default. Existing
 `<opaque-normal-treatment>` entries remain supported.
 
-The treatment runs after the configured BC3 smoothing, filters across mosaic
-boundaries, and regenerates all mip levels before range-remapped BC5 compression.
+A normal mip floor can be configured independently for a mosaic:
+
+```xml
+<configs><append xpath="/paints">
+	<opaque id="65"><property name="NormalMipFloor" value="2"/></opaque>
+</append></configs>
+```
+
+`NormalMipFloor` ranges from 0 to 32; zero preserves the original mip selection,
+and larger values soften that mosaic's normal detail. The shader clamps it to the
+mips available for the texture. It can also be set with `mip-floor` on an existing
+`<opaque-normal-treatment>` entry. The glossy-metal shader floor remains an
+independent additional control. A mip floor changes shader filtering only and
+does not trigger BC5 processing.
+
+Blur/strength treatment runs after the configured BC3 smoothing and filters across
+mosaic boundaries, then regenerates all mip levels before range-remapped BC5
+compression.
 It also applies to whole-mosaic normal overrides. It is independent of the global
 smoothing mode and can visibly remove intended surface detail. A current shader
-bundle with the treatment kernels is required; configured treatments fail explicitly
-when range-remapped BC5 or the updated converter is unavailable.
+bundle with the treatment kernels is required; configured blur/strength treatments
+fail explicitly when range-remapped BC5 or the updated converter is unavailable.
 
 Immediate processing adds to loading time. Deferred processing first displays
 ordinary unsmoothed BC5 textures and updates complete mosaics incrementally; it
@@ -455,6 +471,7 @@ the world is reloaded.
 - Improve normal-map detail with mosaic-specific range remapping.
 - Smooth reflections on near-mirror metallic surfaces.
 - Add optional per-mosaic normal blur and strength controls.
+- Add per-mosaic normal mip-floor controls.
 
 ### Version 0.9.0
 

@@ -264,10 +264,18 @@ internal static class PaintShader
         if (height > SystemInfo.maxTextureSize)
             throw new System.InvalidOperationException("Block paint mosaic lookup exceeds the maximum texture size.");
         var pixels = new Color[width * height];
-        for (int i = 0; i < count; i++) pixels[i] = new Color(i, 1, 1, 0);
+        for (int i = 0; i < count; i++)
+        {
+            PaintNormalTreatment.Settings treatment = PaintNormalTreatment.Get(i);
+            pixels[i] = new Color(i, 1, 1, treatment != null ? treatment.MipFloor : 0f);
+        }
         foreach (CustomTexturesReload.Mosaic mosaic in CustomTexturesReload.GetMosaics(mesh))
+        {
+            PaintNormalTreatment.Settings treatment = PaintNormalTreatment.Get(mosaic.First);
+            float mipFloor = treatment != null ? treatment.MipFloor : 0f;
             for (int i = 0; i < mosaic.Count; i++)
-                pixels[mosaic.First + i] = new Color(mosaic.First, mosaic.Width, mosaic.Height, 0);
+                pixels[mosaic.First + i] = new Color(mosaic.First, mosaic.Width, mosaic.Height, mipFloor);
+        }
 
         var lookup = new Texture2D(width, height, TextureFormat.RGBAFloat, false, true);
         try

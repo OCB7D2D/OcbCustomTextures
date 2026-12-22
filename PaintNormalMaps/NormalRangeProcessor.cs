@@ -76,7 +76,7 @@ internal static class PaintNormalRangeProcessor
         ComputeBuffer pixels = null;
         var stages = new List<Texture2D>();
         var outputs = new Texture2D[group.Count];
-        PaintNormalTreatment.Settings treatment = PaintNormalTreatment.Get(group.First);
+        PaintNormalTreatment.Settings treatment = PaintNormalTreatment.GetTreatment(group.First);
         using (var bounds = new ComputeBuffer(4, 4))
         {
             bounds.SetData(new uint[] { 0x3f800000, 0x3f800000, 0, 0 });

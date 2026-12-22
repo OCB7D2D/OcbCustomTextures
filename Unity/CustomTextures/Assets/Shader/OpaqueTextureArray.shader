@@ -185,8 +185,9 @@ Shader "Ocb/Custom Textures/Opaque Standard"
 				{
 					float2 lookupUv = float2((OcbWrap(slice, width) + 0.5) / width,
 						(floor(slice / width) + 0.5) / height);
-					float4 info = floor(tex2Dlod(_OcbMosaicLookup, float4(lookupUv, 0, 0)) + 0.5);
-					if (info.x >= 0.0 && info.y >= 1.0 && info.z >= 1.0 &&
+					float4 lookup = tex2Dlod(_OcbMosaicLookup, float4(lookupUv, 0, 0));
+					float4 info = float4(floor(lookup.xyz + 0.5), lookup.w);
+					if (info.x >= 0.0 && info.y >= 1.0 && info.z >= 1.0 && info.w >= 0.0 &&
 						info.x + info.y * info.z <= width * height &&
 						slice >= info.x && slice < info.x + info.y * info.z)
 						result = info;
@@ -354,7 +355,7 @@ Shader "Ocb/Custom Textures/Opaque Standard"
 			float metallic = saturate(moer.r * _Metallic);
 			float smoothness = saturate((1.0 - GammaToLinearSpace(moer.aaa).r) * _Glossiness);
 			float glossy = smoothstep(0.8, 0.9, metallic) * smoothstep(0.99, 0.998, smoothness);
-			float mipFloor = max(_OcbGlossyNormalMipFloor, 0.0) * glossy;
+			float mipFloor = max(info.w, max(_OcbGlossyNormalMipFloor, 0.0) * glossy);
 			if (mosaic)
 				normal = OcbUnpackNormal(OcbMosaicSample(uv, dx, dy, _BumpMap_TexelSize.zw, info, slice, 1, mipFloor, rowDirection, columnDirection), slice);
 			else if (mipFloor > 0.0 && _OcbBankSize > 0.0)
@@ -486,7 +487,7 @@ Shader "Ocb/Custom Textures/Opaque Standard"
 				#else
 					float2 singleProjectionScale = IN.uv_MainTex;
 					#if !defined(SHADER_TARGET_SURFACE_ANALYSIS)
-						if (mosaicInfo.y * mosaicInfo.z > 1.0 || _OcbGlossyNormalMipFloor > 0.0)
+						if (mosaicInfo.y * mosaicInfo.z > 1.0 || mosaicInfo.w > 0.0 || _OcbGlossyNormalMipFloor > 0.0)
 							singleProjectionScale = mosaicScale;
 					#endif
 					float3 coordX = float3(IN.worldPos.zy / singleProjectionScale * float2(axisSign.x, 1), IN.color.g);
