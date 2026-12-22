@@ -25,6 +25,10 @@ xcopy *.xml build\%NAME%\
 if errorlevel 1 exit /B %ERRORLEVEL%
 xcopy *.md build\%NAME%\
 if errorlevel 1 exit /B %ERRORLEVEL%
+xcopy Docs build\%NAME%\Docs\ /S /I
+if errorlevel 1 exit /B %ERRORLEVEL%
+xcopy Screens build\%NAME%\Screens\ /S /I
+if errorlevel 1 exit /B %ERRORLEVEL%
 xcopy *.dll build\%NAME%\
 if errorlevel 1 exit /B %ERRORLEVEL%
 xcopy Config build\%NAME%\Config\ /S

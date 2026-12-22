@@ -1,0 +1,45 @@
+# Custom grass and plant textures
+
+OCB Custom Textures lets content packs add entries to the game’s shared grass and plant texture atlases. It does not include a pack of custom plants itself. See [OcbCustomTexturesPlants](https://github.com/OCB7D2D/OcbCustomTexturesPlants) for working examples.
+
+## Add an atlas entry
+
+Add a `<grass>` entry to `Config/painting.xml`. Give it a unique, stable named `id`; grass and block-paint IDs share a namespace, so do not reuse another pack’s ID. Each entry must provide exactly one image for each of the three channels: Albedo, Normal, and Specular. Grass entries do not accept comma-separated image lists.
+
+```xml
+<configs>
+	<append xpath="/paints">
+		<grass id="my_pack_poppy">
+			<property name="Albedo" value="#@modfolder(MyPlantPack):Resources/Plants.unity3d?assets/poppy_albedo.png"/>
+			<property name="Normal" value="#@modfolder(MyPlantPack):Resources/Plants.unity3d?assets/poppy_normal.png"/>
+			<property name="Specular" value="#@modfolder(MyPlantPack):Resources/Plants.unity3d?assets/poppy_specular.png"/>
+		</grass>
+	</append>
+</configs>
+```
+
+Replace `MyPlantPack` and the asset paths with the actual mod folder and bundle assets in your pack. `Albedo` is required for every texture configuration; `Normal` and `Specular` are also required for grass. `Diffuse` is accepted as a legacy alias for `Albedo`, but use `Albedo` for new packs.
+
+## Prepare the three source images
+
+Each source image must be exactly 512 × 512 pixels. Export one Albedo, one Normal, and one Specular image per grass ID. The mod combines your entries with the game’s existing atlas tiles and supplies the atlas padding and mipmaps; do not put multiple tiles into a single grass image or list several assets in one property. Adding many entries increases atlas dimensions and memory use; loading fails with a diagnostic if the atlas exceeds the graphics device’s texture-size limit.
+
+Use a Normal texture that matches the game’s grass atlas convention. The Specular source feeds the game’s grass AOST material texture, so follow the convention used by the original grass atlas. Unlike block-paint textures, grass sources are copied into the grass atlases and do not use the block-paint MOER packing or BC5 processing options described in the [paint guide](paint-textures.md).
+
+## Use the texture in a block
+
+Reference the named ID in the block’s `Texture` property. The core mod resolves named texture references before the game loads the block XML:
+
+```xml
+<block name="my_pack_poppy_block">
+	<property name="Texture" value="my_pack_poppy"/>
+</block>
+```
+
+Keep the ID consistent in your pack and in any block definitions that use it. If two packs register the same ID, the duplicate is rejected; choose a distinctive prefix for IDs intended for release.
+
+## Test and troubleshoot
+
+In a client world, use `ct dump grass` to export the current atlas and check that your entry appears in the expected grid cell. `ct uvs grass` lists the current UV mappings. See the [console command guide](console-commands.md) for details and for a live-development helper that watches replacement images.
+
+The grass atlas is patched on clients, not on dedicated servers. Install the same content pack on the server and on every client so block definitions resolve to the same texture names. For an end-to-end example, compare the [plants sample pack](https://github.com/OCB7D2D/OcbCustomTexturesPlants).
