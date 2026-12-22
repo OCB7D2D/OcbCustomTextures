@@ -55,6 +55,10 @@
     <CustomAdditionalCompileInputs Include="ModInfo.xml" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="Docs\console-commands.md" />
+    <None Include="Docs\grass-textures.md" />
+    <None Include="Docs\paint-textures.md" />
+    <None Include="Docs\README.md" />
     <None Include="README.md" />
     <None Include="Unity\CustomTextures\Assets\Shader\OpaqueNormalToBC5.compute" />
     <None Include="Unity\CustomTextures\Assets\Shader\OpaqueNormalToBC5.compute.meta" />

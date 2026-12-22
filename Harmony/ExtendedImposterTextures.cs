@@ -84,6 +84,43 @@ internal static class ExtendedImposterTextures
             ExtendedPaintIdMap = BuildExtendedPaintIdMap();
     }
 
+    /// <summary>Preserves the global paint-ignore flag while prefab saving can temporarily change it.</summary>
+    sealed class PrefabSaveState
+    {
+        internal bool IgnorePaintTextures;
+        internal bool NeedsSaving;
+    }
+
+    /// <summary>Restores paint-ignore state and leaves a failed prefab marked dirty instead of appearing safely saved.</summary>
+    [HarmonyPatch(typeof(PrefabEditModeManager), "SaveVoxelPrefab")]
+    static class PrefabSaveStatePatch
+    {
+        static void Prefix(PrefabEditModeManager __instance,
+            out PrefabSaveState __state)
+        {
+            __state = new PrefabSaveState
+            {
+                IgnorePaintTextures = Chunk.IgnorePaintTextures,
+                NeedsSaving = __instance.NeedsSaving
+            };
+        }
+
+        static void Postfix(PrefabEditModeManager __instance, bool __result,
+            PrefabSaveState __state)
+        {
+            if (!__result && __state.NeedsSaving)
+                __instance.NeedsSaving = true;
+        }
+
+        static Exception Finalizer(PrefabSaveState __state,
+            Exception __exception)
+        {
+            if (__state != null)
+                Chunk.IgnorePaintTextures = __state.IgnorePaintTextures;
+            return __exception;
+        }
+    }
+
     /// <summary>Refreshes the extended imposter paint-ID map after the game's block-swap table is initialized.</summary>
     [HarmonyPatch(typeof(DynamicMeshBlockSwap), "Init")]
     static class DynamicMeshBlockSwapInitPatch

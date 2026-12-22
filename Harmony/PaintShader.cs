@@ -41,6 +41,7 @@ internal static class PaintShader
     private static Texture2D MosaicLookup;
     private static UVRectTiling[] MosaicMapping;
     private static int MosaicSliceCount;
+    private static XElement WorldConfiguration;
 
     /// <summary>Parses shader selection, enablement, and material overrides.</summary>
     /// <param name="root">The configuration root containing shader settings.</param>
@@ -408,6 +409,17 @@ internal static class PaintShader
     internal static bool IsActiveShader(string name)
         => Enabled && LoadedShader != null && LoadedShader.name == name;
     internal static string LoadedBundle => LoadedBundlePath;
+    internal static bool HasWorldConfiguration { get; private set; }
+    internal static string TextureConfiguration
+    {
+        get
+        {
+            if (!Enabled) return null;
+            DataLoader.DataPathIdentifier path = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Metal
+                ? MetalShaderPath : ShaderPath;
+            return path.BundlePath + "\0" + path.AssetName;
+        }
+    }
 
     internal static bool ApplyReload(out bool ready)
         => TryApply(GetPaintMesh(), out ready);
@@ -539,6 +551,10 @@ internal static class PaintShader
         MosaicSliceCount = 0;
     }
 
+    /// <summary>Reapplies cached world mosaic overrides after shader configuration is restored.</summary>
+    internal static void RestoreMosaicConfiguration()
+        => PaintMosaicOverrides.Configure(WorldConfiguration);
+
     /// <summary>Loads world shader and mosaic settings before paint-atlas initialization, then applies them when assets are ready.</summary>
     [HarmonyPatch(typeof(WorldGlobalFromXml), "Load")]
     private static class WorldGlobalFromXmlLoad
@@ -548,7 +564,10 @@ internal static class PaintShader
             XElement root = _xmlFile != null && _xmlFile.XmlDoc != null
                 ? _xmlFile.XmlDoc.Root : null;
             ParseConfiguration(root);
+            WorldConfiguration = root == null ? null : new XElement(root);
+            HasWorldConfiguration = true;
             PaintMosaicOverrides.Configure(root);
+            PaintTextures.CompletePendingInitialization();
         }
 
         private static void Postfix() => ApplyIfReady();
@@ -560,7 +579,7 @@ internal static class PaintShader
     {
         private static void Postfix(MeshDescription __instance)
         {
-            ApplyToMesh(__instance);
+            if (!PaintTextures.InitializationPending) ApplyToMesh(__instance);
             OcbCustomTextures.ReleaseRetiredTextures();
         }
     }
@@ -571,6 +590,8 @@ internal static class PaintShader
     {
         private static void Postfix()
         {
+            HasWorldConfiguration = false;
+            WorldConfiguration = null;
             RestoreAndClearMaterialStates();
             OcbCustomTextures.ReleaseRetiredTextures(force: true);
         }

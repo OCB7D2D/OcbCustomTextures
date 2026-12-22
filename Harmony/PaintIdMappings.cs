@@ -44,8 +44,12 @@ internal static class PaintIdMappings
             mappingPath = null;
         }
 
-        string path = Block.nameIdMapping == null ? null :
-            Path.Combine(GameIO.GetSaveGameDir(), MappingFileName);
+        string world = GamePrefs.GetString(EnumGamePrefs.GameWorld);
+        bool editor = world == "Empty" && GamePrefs.GetString(EnumGamePrefs.GameMode) == GameModeEditWorld.TypeName &&
+            GamePrefs.GetString(EnumGamePrefs.GameName) == "PrefabEditor";
+        string path = editor || world == "Playtesting"
+            ? Path.Combine(GameIO.GetSaveGameDir("Empty", "PrefabEditor", Platform.UserDataStorageType.DeviceLocal), MappingFileName)
+            : Block.nameIdMapping == null ? null : Path.Combine(GameIO.GetSaveGameDir(), MappingFileName);
         if (path != null) EnsureNoPendingSave(path);
         if (mapping != null && string.Equals(path, mappingPath,
             StringComparison.Ordinal)) return;

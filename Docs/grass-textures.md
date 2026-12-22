@@ -42,4 +42,6 @@ Keep the ID consistent in your pack and in any block definitions that use it. If
 
 In a client world, use `ct dump grass` to export the current atlas and check that your entry appears in the expected grid cell. `ct uvs grass` lists the current UV mappings. See the [console command guide](console-commands.md) for details and for a live-development helper that watches replacement images.
 
+If loading reports a missing bundled grass source texture, check the mod's `Resources/Grass.unity3d` installation and reload the world. The previous atlas mappings are retained rather than pairing the old atlas with newly packed UVs.
+
 The grass atlas is patched on clients, not on dedicated servers. Install the same content pack on the server and on every client so block definitions resolve to the same texture names. For an end-to-end example, compare the [plants sample pack](https://github.com/OCB7D2D/OcbCustomTexturesPlants).

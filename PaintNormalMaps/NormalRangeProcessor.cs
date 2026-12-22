@@ -36,7 +36,7 @@ internal static class PaintNormalRangeProcessor
         long nextProgress = PaintNormalSmoothing.ProgressIntervalMilliseconds;
         foreach (var group in groups)
         {
-            if (Invalid(plan, group)) { skipped++; continue; }
+            if (plan.IsCompleted(group.First, group.Count) || Invalid(plan, group)) { skipped++; continue; }
             IEnumerator work = Encode(plan, group, deferred);
             try
             {
@@ -44,7 +44,11 @@ internal static class PaintNormalRangeProcessor
             }
             finally { (work as IDisposable)?.Dispose(); }
             if (Invalid(plan, group)) skipped++;
-            else completed++;
+            else
+            {
+                plan.Complete(group.First, group.Count);
+                completed++;
+            }
             if (deferred)
             {
                 if (timer.ElapsedMilliseconds >= nextProgress)
@@ -98,7 +102,7 @@ internal static class PaintNormalRangeProcessor
                         shader.SetInt("MosaicRows", group.Height);
                         if (treatment != null && mip > 0)
                         {
-                            int downsample = shader.FindKernel("DownsampleNormal");
+                            int downsample = PaintNormalPipeline.GetKernel(shader, "DownsampleNormal");
                             shader.SetBuffer(downsample, "PreviousPixels", prepared[mip - 1]);
                             shader.SetBuffer(downsample, "PreparedPixels", filtered);
                             shader.SetInt("InputWidth", Math.Max(1, plan.Original.width >> (mip - 1)));
@@ -120,7 +124,7 @@ internal static class PaintNormalRangeProcessor
                             {
                                 Texture texture = PaintNormalPipeline.PrepareMip(plan.Sources[group.First + i], mip,
                                     width, height, stages, out int sourceSlice, out int sourceMip);
-                                int decode = shader.FindKernel(texture is Texture2DArray ? "DecodeMosaicArray" : "DecodeMosaic2D");
+                                int decode = PaintNormalPipeline.GetKernel(shader, texture is Texture2DArray ? "DecodeMosaicArray" : "DecodeMosaic2D");
                                 shader.SetTexture(decode, "Source", texture);
                                 shader.SetBuffer(decode, "MosaicPixels", pixels);
                                 shader.SetInt("Mip", sourceMip);
@@ -128,7 +132,7 @@ internal static class PaintNormalRangeProcessor
                                 shader.SetInt("TileIndex", i);
                                 shader.Dispatch(decode, (width + 7) / 8, (height + 7) / 8, 1);
                             }
-                            int prepare = shader.FindKernel("PrepareRangeTile");
+                            int prepare = PaintNormalPipeline.GetKernel(shader, "PrepareRangeTile");
                             shader.SetBuffer(prepare, "MosaicPixels", pixels);
                             shader.SetBuffer(prepare, "PreparedPixels", filtered);
                             shader.SetFloat("Smoothing", 0.5f);
@@ -152,14 +156,15 @@ internal static class PaintNormalRangeProcessor
                     }
                     using (new OcbTextureUtils.ResetQualitySettings())
                     {
-                        int reduce = shader.FindKernel("ReduceRange");
+                        int reduce = PaintNormalPipeline.GetKernel(shader, "ReduceRange");
                         shader.SetBuffer(reduce, "PreparedPixels", filtered);
                         shader.SetBuffer(reduce, "RangeBounds", bounds);
                         shader.SetInt("PixelCount", count);
                         int groups = (count + 63) / 64;
                         int groupsX = Math.Min(groups, 65535);
+                        int groupsY = Math.Min((groups + groupsX - 1) / groupsX, 65535);
                         shader.SetInt("ReductionWidth", groupsX * 64);
-                        shader.Dispatch(reduce, groupsX, (groups + groupsX - 1) / groupsX, 1);
+                        shader.Dispatch(reduce, groupsX, groupsY, 1);
                     }
                 }
                 AsyncGPUReadbackRequest rangeRequest = AsyncGPUReadback.Request(bounds);
@@ -192,7 +197,7 @@ internal static class PaintNormalRangeProcessor
                     {
                         using (new OcbTextureUtils.ResetQualitySettings())
                         {
-                            int kernel = shader.FindKernel("EncodeRangeTile");
+                            int kernel = PaintNormalPipeline.GetKernel(shader, "EncodeRangeTile");
                             shader.SetBuffer(kernel, "PreparedPixels", prepared[mip]);
                             shader.SetBuffer(kernel, "Blocks", encoded);
                             shader.SetInt("Width", width);
@@ -212,15 +217,22 @@ internal static class PaintNormalRangeProcessor
                         AsyncGPUReadbackRequest request = AsyncGPUReadback.Request(encoded);
                         plan.Pending = request;
                         plan.HasPending = true;
-                        if (!deferred) request.WaitForCompletion();
-                        else while (!request.done) yield return null;
-                        plan.HasPending = false;
-                        if (request.hasError) throw new InvalidOperationException("Range-remapped BC5 readback failed.");
-                        var data = request.GetData<byte>();
-                        int bytes = checked(blocks * 16);
-                        if (data.Length != checked(bytes * group.Count))
-                            throw new InvalidOperationException("Range-remapped BC5 readback returned an invalid data size.");
-                        for (int i = 0; i < group.Count; i++) outputs[i].SetPixelData(data.GetSubArray(i * bytes, bytes), mip);
+                        try
+                        {
+                            if (!deferred) request.WaitForCompletion();
+                            else while (!request.done) yield return null;
+                            if (request.hasError) throw new InvalidOperationException("Range-remapped BC5 readback failed.");
+                            var data = request.GetData<byte>();
+                            int bytes = checked(blocks * 16);
+                            if (data.Length != checked(bytes * group.Count))
+                                throw new InvalidOperationException("Range-remapped BC5 readback returned an invalid data size.");
+                            for (int i = 0; i < group.Count; i++) outputs[i].SetPixelData(data.GetSubArray(i * bytes, bytes), mip);
+                        }
+                        finally
+                        {
+                            if (!request.done) request.WaitForCompletion();
+                            plan.HasPending = false;
+                        }
                     }
                     if (Invalid(plan, group, allowOverride)) yield break;
                 }
@@ -247,7 +259,9 @@ internal static class PaintNormalRangeProcessor
             }
             finally
             {
-                if (plan.HasPending && !plan.Pending.done) plan.Pending.WaitForCompletion();
+                if (plan.HasPending && !plan.Pending.done)
+                    plan.Pending.WaitForCompletion();
+                plan.Pending = default(AsyncGPUReadbackRequest);
                 plan.HasPending = false;
                 foreach (Texture2D stage in stages) UnityEngine.Object.Destroy(stage);
                 foreach (ComputeBuffer buffer in raw) buffer.Dispose();
@@ -266,7 +280,7 @@ internal static class PaintNormalRangeProcessor
         float sigma = treatment.Blur * width / 512f;
         if (sigma > 0)
         {
-            int radius = (int)Math.Ceiling(sigma * 4);
+            int radius = Math.Min(256, (int)Math.Ceiling(sigma * 4));
             var weights = new float[radius + 1];
             double sum = 0;
             for (int i = 0; i <= radius; i++)
@@ -289,7 +303,7 @@ internal static class PaintNormalRangeProcessor
                 shader.SetInt("BlurRadius", radius);
                 foreach (string name in new[] { "BlurNormalHorizontal", "BlurNormalVertical" })
                 {
-                    int kernel = shader.FindKernel(name);
+                    int kernel = PaintNormalPipeline.GetKernel(shader, name);
                     shader.SetBuffer(kernel, "PreparedPixels", pixels);
                     shader.SetBuffer(kernel, "BlurVectors", vectors);
                     shader.SetBuffer(kernel, "BlurWeights", kernelWeights);
@@ -300,10 +314,10 @@ internal static class PaintNormalRangeProcessor
         if (treatment.Strength >= 1) yield break;
         int groups = (count + 63) / 64;
         int groupsX = Math.Min(groups, 65535);
-        int groupsY = (groups + groupsX - 1) / groupsX;
+        int groupsY = Math.Min((groups + groupsX - 1) / groupsX, 65535);
         var partials = new ComputeBuffer(checked(groupsX * groupsY), 8);
         temporary.Add(partials);
-        int reduce = shader.FindKernel("ReduceNormalMean");
+        int reduce = PaintNormalPipeline.GetKernel(shader, "ReduceNormalMean");
         shader.SetBuffer(reduce, "PreparedPixels", pixels);
         shader.SetBuffer(reduce, "MeanPartials", partials);
         shader.SetInt("PixelCount", count);
@@ -321,7 +335,7 @@ internal static class PaintNormalRangeProcessor
             throw new InvalidOperationException("Block paint normal mean readback returned an invalid data size.");
         double x = 0, y = 0;
         for (int i = 0; i < data.Length; i++) { x += data[i].x; y += data[i].y; }
-        int apply = shader.FindKernel("ApplyNormalStrength");
+        int apply = PaintNormalPipeline.GetKernel(shader, "ApplyNormalStrength");
         shader.SetBuffer(apply, "PreparedPixels", pixels);
         shader.SetInt("PixelCount", count);
         shader.SetInt("ReductionWidth", groupsX * 64);

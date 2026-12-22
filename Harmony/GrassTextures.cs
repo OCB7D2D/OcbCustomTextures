@@ -23,6 +23,16 @@ public static class GrassTextures
     static readonly List<TextureConfig>
         CustomGrass = new List<TextureConfig>();
 
+    static readonly Dictionary<string, int>
+        CustomGrassUvMappings = new Dictionary<string, int>();
+
+    static readonly Dictionary<string, UVRectTiling>
+        CustomGrassTilings = new Dictionary<string, UVRectTiling>();
+
+    static TextureAtlas pendingGrassAtlas, lastGrassAtlas;
+    static UVRectTiling[] pendingGrassMappings, lastGrassMappings;
+    static Texture lastGrassAlbedo, lastGrassNormal, lastGrassSpecular;
+
     // Helper for tile distribution
     static readonly TilingArea
         Tilings = new TilingArea();
@@ -56,13 +66,41 @@ public static class GrassTextures
         InitGrassConfig();
     }
 
+    static bool HasRetainedGrassTextures(MeshDescription grass)
+        => grass != null && lastGrassMappings != null &&
+            ReferenceEquals(grass.TexDiffuse, lastGrassAlbedo) &&
+            ReferenceEquals(grass.TexNormal, lastGrassNormal) &&
+            ReferenceEquals(grass.TexSpecular, lastGrassSpecular);
+
+    internal static void ResetMappings()
+    {
+        MeshDescription[] meshes = MeshDescription.meshes;
+        MeshDescription grass = meshes != null && meshes.Length > MeshDescription.MESH_GRASS
+            ? meshes[MeshDescription.MESH_GRASS] : null;
+        if (HasRetainedGrassTextures(grass) || GameManager.IsDedicatedServer &&
+            grass?.textureAtlas != null && ReferenceEquals(grass.textureAtlas, lastGrassAtlas)) return;
+        CustomGrassUvMappings.Clear();
+        CustomGrassTilings.Clear();
+    }
+
     // Not really necessary to do this in two steps
     // Nice to have in case we need to move the call
     /// <summary>Rebuilds grass UV layouts and stages the atlas mappings for installation after XML loading.</summary>
     public static void InitGrassConfig()
     {
-        if (CustomGrass.Count == 0) return;
+        Tilings.Clear();
+        pendingGrassAtlas = null;
+        pendingGrassMappings = null;
         MeshDescription grass = MeshDescription.meshes[MeshDescription.MESH_GRASS];
+        if (grass?.textureAtlas?.uvMapping == null)
+        {
+            if (CustomGrass.Count == 0) return;
+            throw new InvalidOperationException("Grass texture atlas has no UV mapping.");
+        }
+        if (HasRetainedGrassTextures(grass))
+            grass.textureAtlas.uvMapping = (UVRectTiling[])lastGrassMappings.Clone();
+        if (CustomGrass.Count == 0) return;
+        UVRectTiling[] mappings = (UVRectTiling[])grass.textureAtlas.uvMapping.Clone();
         var xmlcfg = new XmlFile(grass.MetaData);
         var xmldoc = xmlcfg.XmlDoc.Root;
         foreach (XElement xml in xmldoc.Elements())
@@ -71,25 +109,59 @@ public static class GrassTextures
             // if (!xmlElement.HasAttribute("id")) continue;
             if (!int.TryParse(xml.GetAttribute("id"), System.Globalization.NumberStyles.Integer,
                 System.Globalization.CultureInfo.InvariantCulture, out int id) ||
-                id < 0 || grass.textureAtlas == null || grass.textureAtlas.uvMapping == null ||
-                id >= grass.textureAtlas.uvMapping.Length)
+                id < 0 || id >= mappings.Length)
                 throw new InvalidOperationException("Invalid grass UV mapping ID: " + xml.GetAttribute("id"));
-            grass.textureAtlas.uvMapping[id].FromXML(xml);
-            var mapping = grass.textureAtlas.uvMapping[id];
+            mappings[id].FromXML(xml);
+            var mapping = mappings[id];
             mapping.index = id; // Update reference index
-            grass.textureAtlas.uvMapping[id] = mapping;
+            mappings[id] = mapping;
             Tilings.Add(new TilingAtlas(mapping));
         }
 
+        int mappingLength = mappings.Length;
+        foreach (int index in CustomGrassUvMappings.Values)
+        {
+            if (index < 0)
+                throw new InvalidOperationException("Invalid retained grass UV mapping: " + index);
+            mappingLength = Math.Max(mappingLength, checked(index + 1));
+        }
+        if (mappingLength != mappings.Length)
+            Array.Resize(ref mappings, mappingLength);
+
+        var currentGrassIds = new HashSet<string>();
         foreach (TextureConfig custom in CustomGrass)
         {
-            if (UvMap.ContainsKey(custom.ID))
+            if (!currentGrassIds.Add(custom.ID))
                 throw new InvalidOperationException(string.Format(
-                    "Grass texture ID '{0}' is already assigned to another texture.", custom.ID));
+                    "Grass texture ID '{0}' is assigned to multiple textures.", custom.ID));
+
+            bool known = CustomGrassUvMappings.TryGetValue(custom.ID, out int index);
+            if (UvMap.TryGetValue(custom.ID, out int existing))
+            {
+                if (!known || index != existing)
+                    throw new InvalidOperationException(string.Format(
+                        "Grass texture ID '{0}' is already assigned to another texture.", custom.ID));
+            }
+            else
+            {
+                if (!known)
+                {
+                    index = GetNextFreeUV(ref mappings);
+                    CustomGrassUvMappings.Add(custom.ID, index);
+                }
+                UvMap.Add(custom.ID, index);
+            }
+            UVRectTiling current = mappings[index];
+            if (!current.Equals(default(UVRectTiling)) &&
+                (!CustomGrassTilings.TryGetValue(custom.ID, out UVRectTiling previous) ||
+                 !current.Equals(previous)))
+                throw new InvalidOperationException(string.Format(
+                    "Grass texture ID '{0}' cannot reuse UV mapping {1}: the slot is occupied.",
+                    custom.ID, index));
+
             UVRectTiling tile = new UVRectTiling();
             tile.uv = new Rect(); // Create objects on struct
-            tile.index = GetNextFreeUV(grass.textureAtlas);
-            UvMap.Add(custom.ID, tile.index);
+            tile.index = index;
             tile.textureName = custom.Albedo.Assets[0];
             Tilings.Add(new TilingTexture(custom, tile));
         }
@@ -107,17 +179,33 @@ public static class GrassTextures
                 (entry.Dst.y * GrassTileStride + (float)GrassTileInset) / atlasHeight,
                 (float)GrassTextureSize / atlasWidth,
                 (float)GrassTextureSize / atlasHeight);
-            grass.textureAtlas.uvMapping[tiling.index] = tiling;
+            mappings[tiling.index] = tiling;
         }
+        pendingGrassAtlas = grass.textureAtlas;
+        pendingGrassMappings = mappings;
+        if (GameManager.IsDedicatedServer) CommitGrassMappings(grass);
+    }
+
+    static void CommitGrassMappings(MeshDescription grass)
+    {
+        if (!ReferenceEquals(grass.textureAtlas, pendingGrassAtlas) || pendingGrassMappings == null)
+            throw new InvalidOperationException("Grass texture atlas changed before its UV mappings were installed.");
+        grass.textureAtlas.uvMapping = pendingGrassMappings;
+        foreach (var entry in Tilings.List)
+            if (entry is TilingTexture custom)
+                CustomGrassTilings[custom.Cfg.ID] = pendingGrassMappings[entry.Tiling.index];
+        if (GameManager.IsDedicatedServer) lastGrassAtlas = grass.textureAtlas;
+        pendingGrassAtlas = null;
+        pendingGrassMappings = null;
     }
 
     // ####################################################################
     // ####################################################################
 
-    static int GetNextFreeUV(TextureAtlas textureAtlas)
+    static int GetNextFreeUV(ref UVRectTiling[] mappings)
     {
-        int id = textureAtlas.uvMapping.Length;
-        Array.Resize(ref textureAtlas.uvMapping, id + 1);
+        int id = mappings.Length;
+        Array.Resize(ref mappings, id + 1);
         return id;
     }
 
@@ -127,7 +215,8 @@ public static class GrassTextures
     /// <summary>Creates and installs the packed grass channel textures on clients once the game's atlas is ready.</summary>
     public static void ExecuteGrassPatching(MeshDescription grass)
     {
-        if (GameManager.IsDedicatedServer || Tilings.List.Count == 0) return;
+        if (GameManager.IsDedicatedServer || CustomGrass.Count == 0) return;
+        if (pendingGrassMappings == null) InitGrassConfig();
 
         var dw = Tilings.Width;
         var dh = Tilings.Height;
@@ -217,10 +306,9 @@ public static class GrassTextures
         ref bool installed)
     {
         if (AlbedoAtlas == null || NormalAtlas == null || AostAtlas == null)
-        {
-            Log.Error("[OcbCustomTextures] Can't patch grass atlas: bundled source texture is missing");
-            return;
-        }
+            throw new InvalidOperationException("[OcbCustomTextures] Can't patch grass atlas: bundled source texture is missing.");
+        if (!ReferenceEquals(grass.textureAtlas, pendingGrassAtlas) || pendingGrassMappings == null)
+            throw new InvalidOperationException("Grass texture atlas changed before its textures were installed.");
 
         // OcbTextureDumper.DumpTexure("exports/ta_grass.png", AlbedoAtlas);
         // OcbTextureDumper.DumpTexure("exports/ta_grass_n.png", NormalAtlas);
@@ -287,6 +375,11 @@ public static class GrassTextures
         grass.TexDiffuse = grass.textureAtlas.diffuseTexture = albedo;
         grass.TexNormal = grass.textureAtlas.normalTexture = normal;
         grass.TexSpecular = grass.textureAtlas.specularTexture = aost;
+        CommitGrassMappings(grass);
+        lastGrassAlbedo = albedo;
+        lastGrassNormal = normal;
+        lastGrassSpecular = aost;
+        lastGrassMappings = (UVRectTiling[])grass.textureAtlas.uvMapping.Clone();
         installed = true;
 
         grass.material.SetTexture("_Albedo", albedo);

@@ -22,6 +22,7 @@ internal static class PaintNormalSmoothing
         internal readonly Texture2DArray Original;
         internal readonly List<Texture> Owned;
         internal readonly bool[] Invalidated;
+        private readonly bool[] completed;
         internal readonly PaintNormalRanges Ranges;
         internal AsyncGPUReadbackRequest Pending;
         internal bool HasPending;
@@ -36,9 +37,22 @@ internal static class PaintNormalSmoothing
             Original = original;
             Owned = owned;
             Invalidated = new bool[sources.Length];
+            completed = new bool[sources.Length];
             Ranges = PaintNormalRanges.Get(banks[0]);
             if (Ranges == null && !ReferenceEquals(original, banks[0]) && PaintNormalBC5.RangeAvailable)
                 Ranges = PaintNormalRanges.Create(banks[0], sources.Length);
+        }
+
+        internal bool IsCompleted(int first, int count)
+        {
+            for (int i = first; i < first + count; i++)
+                if (!completed[i]) return false;
+            return true;
+        }
+
+        internal void Complete(int first, int count)
+        {
+            for (int i = first; i < first + count; i++) completed[i] = true;
         }
 
         public void Dispose()
@@ -57,44 +71,108 @@ internal static class PaintNormalSmoothing
         internal GameManager Owner;
         internal IEnumerator Work;
         internal Coroutine Coroutine;
+        internal bool Suspended;
     }
 
+    private static readonly object Sync = new object();
     private static readonly List<Job> jobs = new List<Job>();
+    private static readonly List<Plan> suspended = new List<Plan>();
 
     internal static void Cancel()
     {
-        if (jobs.Count == 0) return;
+        lock (Sync)
+        {
+        bool hadWork = jobs.Count != 0 || suspended.Count != 0;
+        StopJobs(null);
+        foreach (Plan plan in suspended) plan.Dispose();
+        suspended.Clear();
+        if (hadWork) Log.Out("[OcbCustomTextures] Deferred block paint normal smoothing cancelled.");
+        }
+    }
+
+    internal static void Suspend(Texture2DArray retainedBank)
+    {
+        lock (Sync)
+        {
+        int previous = suspended.Count;
+        StopJobs(retainedBank);
+        if (suspended.Count > previous)
+            Log.Out("[OcbCustomTextures] Suspended {0} deferred block paint normal job(s) for atlas reload.", suspended.Count - previous);
+        }
+    }
+
+    private static void StopJobs(Texture2DArray retainedBank)
+    {
         while (jobs.Count != 0)
         {
             Job job = jobs[jobs.Count - 1];
             jobs.RemoveAt(jobs.Count - 1);
-            if (job.Plan.HasPending && !job.Plan.Pending.done) job.Plan.Pending.WaitForCompletion();
+            job.Suspended = retainedBank != null && ReferenceEquals(job.Plan.Banks[0], retainedBank);
+            if (job.Suspended) suspended.Add(job.Plan);
             if (job.Owner != null && job.Coroutine != null) job.Owner.StopCoroutine(job.Coroutine);
             (job.Work as IDisposable)?.Dispose();
-            job.Plan.Dispose();
+            if (!job.Suspended) job.Plan.Dispose();
         }
-        Log.Out("[OcbCustomTextures] Deferred block paint normal smoothing cancelled.");
     }
 
-    internal static void Invalidate(int first, int count)
+    internal static void Resume(MeshDescription mesh)
     {
-        foreach (Job job in jobs)
-            for (int i = Math.Max(0, first); i < Math.Min(job.Plan.Invalidated.Length, first + count); i++)
-                job.Plan.Invalidated[i] = true;
+        lock (Sync)
+        {
+        int resumed = 0;
+        while (suspended.Count != 0)
+        {
+            Plan plan = suspended[0];
+            suspended.RemoveAt(0);
+            if (mesh == null || mesh.textureAtlas == null ||
+                !ReferenceEquals(mesh.textureAtlas.normalTexture, plan.Banks[0]))
+            {
+                Log.Warning("[OcbCustomTextures] Discarding suspended block paint normal processing for a replaced atlas.");
+                plan.Dispose();
+                continue;
+            }
+            try { StartDeferred(plan, mesh); }
+            catch { plan.Dispose(); throw; }
+            resumed++;
+        }
+        if (resumed != 0)
+            Log.Out("[OcbCustomTextures] Resumed {0} deferred block paint normal job(s) after atlas reload.", resumed);
+        }
     }
 
     internal static Dictionary<Plan, bool[]> CaptureInvalidation()
     {
-        var result = new Dictionary<Plan, bool[]>();
-        foreach (Job job in jobs)
-            result.Add(job.Plan, (bool[])job.Plan.Invalidated.Clone());
-        return result;
+        lock (Sync)
+        {
+            var snapshot = new Dictionary<Plan, bool[]>();
+            foreach (Job job in jobs)
+                snapshot[job.Plan] = (bool[])job.Plan.Invalidated.Clone();
+            foreach (Plan plan in suspended)
+                snapshot[plan] = (bool[])plan.Invalidated.Clone();
+            return snapshot;
+        }
     }
 
-    internal static void RestoreInvalidation(Dictionary<Plan, bool[]> state)
+    internal static void RestoreInvalidation(Dictionary<Plan, bool[]> snapshot)
     {
-        foreach (var entry in state)
-            Array.Copy(entry.Value, entry.Key.Invalidated, entry.Value.Length);
+        lock (Sync)
+            foreach (var entry in snapshot)
+                Array.Copy(entry.Value, entry.Key.Invalidated, entry.Value.Length);
+    }
+
+    internal static void Invalidate(int first, int count)
+    {
+        lock (Sync)
+        {
+        foreach (Job job in jobs) Invalidate(job.Plan, first, count);
+        foreach (Plan plan in suspended) Invalidate(plan, first, count);
+        }
+    }
+
+    private static void Invalidate(Plan plan, int first, int count)
+    {
+        for (int i = Math.Max(0, first); i < Math.Min(plan.Invalidated.Length, first + count); i++)
+            plan.Invalidated[i] = true;
     }
 
     /// <summary>Runs the smoothing iterator to completion before returning, for reloads that require immediate results.</summary>
@@ -107,12 +185,15 @@ internal static class PaintNormalSmoothing
 
     internal static void StartDeferred(Plan plan, MeshDescription mesh)
     {
+        lock (Sync)
+        {
         if (GameManager.Instance == null)
             throw new InvalidOperationException("Cannot schedule block paint normal smoothing without a game manager.");
         var job = new Job { Plan = plan, Owner = GameManager.Instance, Work = Run(plan, mesh, true) };
         jobs.Add(job);
         try { job.Coroutine = job.Owner.StartCoroutine(RunDeferred(job)); }
         catch { jobs.Remove(job); (job.Work as IDisposable)?.Dispose(); throw; }
+        }
     }
 
     private static IEnumerator RunDeferred(Job job)
@@ -135,7 +216,7 @@ internal static class PaintNormalSmoothing
         finally
         {
             (job.Work as IDisposable)?.Dispose();
-            job.Plan.Dispose();
+            if (!job.Suspended) job.Plan.Dispose();
             jobs.Remove(job);
         }
     }
@@ -193,6 +274,7 @@ internal static class PaintNormalSmoothing
             var groups = GetGroups(mesh, plan.Sources.Length);
             foreach (var group in groups)
             {
+                if (plan.IsCompleted(group.First, group.Count)) { skipped++; continue; }
                 bool invalid = PaintMosaicOverrides.HasNormalOverride(group.First);
                 int smoothCount = 0;
                 for (int i = 0; i < group.Count; i++)
@@ -321,6 +403,7 @@ internal static class PaintNormalSmoothing
                                 }
                             Graphics.ExecuteCommandBuffer(commands);
                         }
+                        plan.Complete(group.First, group.Count);
                         if (deferred) PaintTexturePreviews.Refresh(group.First, group.Count);
                         slices += smoothCount;
                         mosaics++;

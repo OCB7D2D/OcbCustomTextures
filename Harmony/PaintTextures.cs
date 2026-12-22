@@ -1,5 +1,6 @@
 ﻿using HarmonyLib;
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -27,6 +28,7 @@ public static class PaintTextures
 
     internal static IEnumerable<TextureConfig> ConfiguredTextures => PaintConfigs.Values;
     internal static bool Ready { get; private set; }
+    internal static bool InitializationPending { get; private set; }
 
     // ####################################################################
     // Track block paint atlas state and texture banks
@@ -34,6 +36,8 @@ public static class PaintTextures
 
     static readonly Dictionary<int, UVRectTiling> PaintUvMappings
         = new Dictionary<int, UVRectTiling>();
+    static readonly Dictionary<string, int> PaintTextureUvMappings
+        = new Dictionary<string, int>();
     static TextureAtlasBlocks paintMappingAtlas;
 
     // Need to count this seperately, as we may add multiple
@@ -47,6 +51,11 @@ public static class PaintTextures
         new Texture2DArray[MaxBanks]
     };
     static readonly List<Texture2DArray> RetiredBanks = new List<Texture2DArray>();
+    static Texture2DArray lastAlbedoBank, lastNormalBank, lastSpecularBank;
+    static string lastPaintConfig, pendingPaintConfig, lastShaderConfiguration;
+    static int lastSliceCount, lastBankSize;
+    static MeshDescription pendingPaintMesh;
+    static int pendingAddedPaints, pendingTotalPaints;
 
     internal static int BankSize { get; private set; }
     internal static int SliceCount => Math.Max(0, builtinPaints + PaintsAdded);
@@ -129,13 +138,37 @@ public static class PaintTextures
 
     static void ParsePaintConfig(XElement root)
     {
-        PaintNormalSmoothing.Cancel();
+        InitializationPending = true;
         Ready = false;
+        pendingPaintMesh = null;
+        string config = root.ToString(SaveOptions.DisableFormatting);
+        MeshDescription[] meshes = MeshDescription.meshes;
+        bool reuseAtlas = meshes != null &&
+            IsRetainedPaintAtlas(meshes[MeshDescription.MESH_OPAQUE]?.textureAtlas as TextureAtlasBlocks);
+        if (reuseAtlas && !string.Equals(lastPaintConfig, config, StringComparison.Ordinal))
+            throw new InvalidOperationException("Block paint configuration changed while reloading an already-patched atlas; restart the game to apply changes.");
+
+        if (reuseAtlas) PaintNormalSmoothing.Suspend(lastNormalBank);
+        else PaintNormalSmoothing.Cancel();
         PaintShader.InvalidateMosaicLookup();
         PaintMosaicOverrides.Reset();
-        PaintUvMappings.Clear();
-        paintMappingAtlas = null;
-        UvMap.Clear();
+        if (!reuseAtlas)
+        {
+            CustomTexturesReload.RestoreOriginalSlices();
+            CustomTexturesReload.ClearModifiedBanks();
+            PaintNormalRanges.Clear();
+            ClearExtraBanks();
+            lastAlbedoBank = lastNormalBank = lastSpecularBank = null;
+            lastPaintConfig = null;
+            lastSliceCount = lastBankSize = 0;
+            PaintUvMappings.Clear();
+            PaintTextureUvMappings.Clear();
+            missingPaintTextureID = -1;
+            paintMappingAtlas = null;
+            UvMap.Clear();
+            GrassTextures.ResetMappings();
+        }
+        pendingPaintConfig = config;
         PaintsAdded = 0;
         PaintConfigs.Clear();
         PaintNormalPipeline.Mode = PaintNormalPipeline.SmoothingMode.Deferred;
@@ -199,23 +232,28 @@ public static class PaintTextures
         throw new Exception("No more free Paint IDs");
     }
 
-    static TextureAtlasBlocks missingPaintAtlas;
-    static ushort missingPaintTextureID;
+    static int missingPaintTextureID = -1;
 
     static ushort GetMissingPaintTextureID(TextureAtlasBlocks atlas)
     {
         int textureID;
-        if (missingPaintAtlas == atlas &&
-            missingPaintTextureID < atlas.uvMapping.Length)
+        if (missingPaintTextureID >= 0 &&
+            PaintUvMappings.TryGetValue(missingPaintTextureID, out UVRectTiling previous))
+        {
             textureID = missingPaintTextureID;
+            if (textureID >= atlas.uvMapping.Length)
+                throw new InvalidOperationException("The retained missing-paint UV mapping is unavailable.");
+            UVRectTiling current = atlas.uvMapping[textureID];
+            if (!current.Equals(default(UVRectTiling)) && !current.Equals(previous))
+                throw new InvalidOperationException("The retained missing-paint UV mapping is occupied: " + textureID);
+        }
         else
         {
             if (atlas.uvMapping.Length > ushort.MaxValue)
                 throw new Exception("No free UV mapping ID for missing paints");
             textureID = atlas.uvMapping.Length;
             Array.Resize(ref atlas.uvMapping, textureID + 1);
-            missingPaintAtlas = atlas;
-            missingPaintTextureID = (ushort)textureID;
+            missingPaintTextureID = textureID;
         }
 
         atlas.uvMapping[textureID] = new UVRectTiling
@@ -260,8 +298,6 @@ public static class PaintTextures
             return;
         }
 
-        if (builtinPaints + PaintsAdded >= BankSize)
-            PaintShader.RequireBankSupport();
         MissingPaintTexture.Require();
         ushort textureID = GetMissingPaintTextureID(atlas);
         PaintsAdded++;
@@ -282,19 +318,55 @@ public static class PaintTextures
             missingPaintIds.Count);
     }
 
+    private static void PrepareRetainedPaintMappings(TextureAtlasBlocks atlas)
+    {
+        if (atlas.uvMapping == null)
+            throw new InvalidOperationException("Block paint texture atlas has no UV mapping.");
+        int length = atlas.uvMapping.Length;
+        foreach (int index in PaintUvMappings.Keys)
+        {
+            if (index < 0 || index > ushort.MaxValue)
+                throw new InvalidOperationException("Invalid retained block paint UV mapping: " + index);
+            length = Math.Max(length, index + 1);
+        }
+        if (length != atlas.uvMapping.Length)
+            Array.Resize(ref atlas.uvMapping, length);
+        foreach (var mapping in PaintUvMappings)
+        {
+            UVRectTiling current = atlas.uvMapping[mapping.Key];
+            if (!current.Equals(default(UVRectTiling)) && !current.Equals(mapping.Value))
+                throw new InvalidOperationException(string.Format(
+                    "Cannot reuse block paint UV mapping {0} ('{1}'): the slot is occupied by '{2}'.",
+                    mapping.Key, mapping.Value.textureName, current.textureName));
+        }
+    }
+
     private static ushort PatchAtlasBlocks(MeshDescription mesh, TextureConfig tex)
     {
         if (mesh == null) throw new Exception("MESH MISSING");
         var atlas = mesh.textureAtlas as TextureAtlasBlocks;
         if (atlas == null) throw new Exception("INVALID ATLAS TYPE");
-        if (atlas.uvMapping.Length > ushort.MaxValue)
-            throw new Exception("INVALID ATLAS SIZE");
-        ushort textureID = (ushort)atlas.uvMapping.Length;
         if (UvMap.TryGetValue(tex.ID, out int existing))
+        {
+            if (PaintTextureUvMappings.TryGetValue(tex.ID, out int known) &&
+                known == existing && PaintUvMappings.ContainsKey(existing) &&
+                existing >= 0 && existing < atlas.uvMapping.Length && existing <= ushort.MaxValue)
+            {
+                atlas.uvMapping[existing] = tex.tiling;
+                PaintUvMappings[existing] = tex.tiling;
+                return (ushort)existing;
+            }
             throw new InvalidOperationException(string.Format(
                 "Texture name '{0}' is already assigned to UV mapping {1}; grass and block paint IDs must be distinct.",
                 tex.ID, existing));
+        }
+        if (PaintTextureUvMappings.ContainsKey(tex.ID))
+            throw new InvalidOperationException("Block paint texture '" + tex.ID + "' has no matching UV mapping.");
+        if (atlas.uvMapping.Length > ushort.MaxValue)
+            throw new Exception("INVALID ATLAS SIZE");
+        ushort textureID = (ushort)atlas.uvMapping.Length;
         UvMap.Add(tex.ID, textureID);
+        PaintTextureUvMappings.Add(tex.ID, textureID);
         if (atlas.uvMapping.Length < textureID + 1)
             Array.Resize(ref atlas.uvMapping, textureID + 1);
         atlas.uvMapping[textureID] = tex.tiling;
@@ -333,7 +405,7 @@ public static class PaintTextures
             if (builtinPaints > BankSize)
                 throw new InvalidOperationException("The vanilla block paint atlas exceeds the device texture array slice limit.");
         }
-        // ToDo: Resize UvMapping in once go here!?
+        PrepareRetainedPaintMappings(atlas);
         if (BlockTextureData.list.Length < ExtendedPaintIds.PaintIdCapacity)
             Array.Resize(ref BlockTextureData.list, ExtendedPaintIds.PaintIdCapacity);
         var activePaintIds = new HashSet<int>();
@@ -357,8 +429,6 @@ public static class PaintTextures
                     throw new InvalidOperationException(string.Format(
                         "Block paint texture '{0}' needs {1} slices, exceeding the device's four-bank capacity ({2}/{3}).",
                         cfg.ID, cfg.Length, builtinPaints + PaintsAdded, (long)BankSize * MaxBanks));
-                if (!isDedicatedServer && (long)builtinPaints + PaintsAdded + cfg.Length > BankSize)
-                    PaintShader.RequireBankSupport();
                 if (cfg.SortIndex < byte.MinValue || cfg.SortIndex > byte.MaxValue)
                     throw new ArgumentOutOfRangeException(nameof(cfg.SortIndex),
                         cfg.SortIndex, "SortIndex must be between 0 and 255.");
@@ -399,22 +469,127 @@ public static class PaintTextures
             PaintNormalTreatment.Resolve(paint);
         }
         PaintIdMappings.Save();
-        // Patch textures right away
-        // Re-Do when options change
-        PaintNormalSmoothing.Plan smoothing = PatchCustomPaints(activePaintIds.Count, totalPaints);
+        pendingPaintMesh = paint;
+        pendingAddedPaints = activePaintIds.Count;
+        pendingTotalPaints = totalPaints;
+        if (isDedicatedServer) CompletePendingInitialization();
+    }
+
+    internal static void CompletePendingInitialization()
+    {
+        MeshDescription paint = pendingPaintMesh;
+        if (paint == null) return;
+        bool isDedicatedServer = GameManager.IsDedicatedServer;
+        if (!isDedicatedServer && BankCount > 1) PaintShader.RequireBankSupport();
+        PaintNormalSmoothing.Plan smoothing = PatchCustomPaints(pendingAddedPaints, pendingTotalPaints, out bool _);
         try
         {
-            paintMappingAtlas = paintAtlas;
+            paintMappingAtlas = (TextureAtlasBlocks)paint.textureAtlas;
             Ready = !isDedicatedServer;
             PaintMosaicOverrides.ApplyIfReady();
             PaintShader.ApplyIfReady();
+            PaintNormalSmoothing.Resume(paint);
             if (smoothing != null)
             {
                 PaintNormalSmoothing.StartDeferred(smoothing, paint);
                 smoothing = null;
             }
         }
+        catch
+        {
+            Ready = false;
+            if (IsRetainedPaintAtlas(paint.textureAtlas as TextureAtlasBlocks))
+                PaintNormalSmoothing.Suspend(lastNormalBank);
+            else PaintNormalSmoothing.Cancel();
+            throw;
+        }
         finally { smoothing?.Dispose(); }
+        lastPaintConfig = pendingPaintConfig;
+        lastShaderConfiguration = isDedicatedServer ? null : PaintShader.TextureConfiguration;
+        lastSliceCount = SliceCount;
+        lastBankSize = BankSize;
+        pendingPaintMesh = null;
+        InitializationPending = false;
+    }
+
+    private static void FinishConfigLoad(bool allowPreviousConfiguration)
+    {
+        if (!InitializationPending) return;
+        if (allowPreviousConfiguration && PaintShader.HasWorldConfiguration)
+        {
+            PaintShader.RestoreMosaicConfiguration();
+            CompletePendingInitialization();
+            if (!InitializationPending) return;
+        }
+        throw new InvalidOperationException("[OcbCustomTextures] Block paint initialization did not complete; check the painting and world-global configuration errors above.");
+    }
+
+    private static IEnumerator FinishConfigLoad(IEnumerator original, bool allowPreviousConfiguration)
+    {
+        try
+        {
+            while (original.MoveNext()) yield return original.Current;
+        }
+        finally { (original as IDisposable)?.Dispose(); }
+        if (InitializationPending)
+        {
+            WorldStaticData.LoadAllXmlsCoComplete = false;
+            FinishConfigLoad(allowPreviousConfiguration);
+            WorldStaticData.LoadAllXmlsCoComplete = true;
+        }
+    }
+
+    /// <summary>Finishes deferred paint initialization after the world's XML-loading coroutine has completed.</summary>
+    [HarmonyPatch(typeof(WorldStaticData), "LoadAllXmlsCo")]
+    private static class LoadAllXmlsCo
+    {
+        private static void Postfix(ref IEnumerator __result, string[] _onlyXmls)
+        {
+            bool partial = _onlyXmls != null && !Array.Exists(_onlyXmls,
+                name => string.Equals(name, "worldglobal", StringComparison.OrdinalIgnoreCase));
+            __result = FinishConfigLoad(__result, partial);
+        }
+    }
+
+    /// <summary>Completes pending atlas setup when a world XML reset reloads the relevant definitions.</summary>
+    [HarmonyPatch(typeof(WorldStaticData), "Reset")]
+    private static class ResetXml
+    {
+        private static void Postfix(string _xmlNameContaining)
+        {
+            bool partial = !string.IsNullOrEmpty(_xmlNameContaining) &&
+                "worldglobal".IndexOf(_xmlNameContaining, StringComparison.OrdinalIgnoreCase) < 0;
+            FinishConfigLoad(partial);
+        }
+    }
+
+    /// <summary>Waits for received client configuration XML before resolving paint IDs and applying atlas changes.</summary>
+    [HarmonyPatch(typeof(WorldStaticData), "handleReceivedConfigs")]
+    private static class HandleReceivedConfigs
+    {
+        private static void Postfix(ref IEnumerator __result)
+            => __result = FinishReceivedConfigs(__result);
+
+        private static IEnumerator FinishReceivedConfigs(IEnumerator original)
+        {
+            try
+            {
+                while (original.MoveNext()) yield return original.Current;
+            }
+            finally { (original as IDisposable)?.Dispose(); }
+            if (SingletonMonoBehaviour<ConnectionManager>.Instance.IsConnected)
+                FinishConfigLoad(false);
+        }
+    }
+
+    /// <summary>Completes deferred paint setup once the game confirms every networked configuration has loaded.</summary>
+    [HarmonyPatch(typeof(WorldStaticData), "AllConfigsReceivedAndLoaded")]
+    private static class AllConfigsReceivedAndLoaded
+    {
+        private static void Postfix(bool __result)
+        {
+            if (__result && InitializationPending) FinishConfigLoad(false);
+        }
     }
 
     /// <summary>Suspends asynchronous normal work and clears world-scoped atlas state before teardown.</summary>
@@ -423,20 +598,46 @@ public static class PaintTextures
     {
         private static void Prefix()
         {
-            PaintNormalSmoothing.Cancel();
+            PaintNormalSmoothing.Suspend(lastNormalBank);
+            CustomTexturesReload.RestoreOriginalSlices();
             Ready = false;
-            PaintNormalRanges.Clear();
+            pendingPaintMesh = null;
+            InitializationPending = false;
             PaintMosaicOverrides.Reset();
             PaintNormalTreatment.Reset();
-            PaintUvMappings.Clear();
-            paintMappingAtlas = null;
-            ClearExtraBanks();
             TextureAssetUrl.ClearDiskCache();
             PaintNormalPipeline.ClearKernelCache();
+            PaintNormalRanges.Clear(lastNormalBank);
             OcbCustomTextures.ClearTexturePropertyCache();
             OcbTextureUtils.ResetBundleCache();
             BankSize = 0;
             PaintsAdded = 0;
+        }
+    }
+
+    /// <summary>Releases temporary atlas backups and normal-range resources when the application exits.</summary>
+    [HarmonyPatch(typeof(GameManager), "OnApplicationQuit")]
+    private static class OnApplicationQuit
+    {
+        private static void Postfix(bool __result)
+        {
+            if (!__result) return;
+            PaintNormalSmoothing.Cancel();
+            CustomTexturesReload.RestoreOriginalSlices();
+            CustomTexturesReload.ClearModifiedBanks();
+            PaintNormalRanges.Clear();
+        }
+    }
+
+    /// <summary>Restores temporarily patched opaque-atlas slices before vanilla unloads their texture arrays.</summary>
+    [HarmonyPatch(typeof(MeshDescription), "UnloadTextureArrays")]
+    private static class UnloadTextureArrays
+    {
+        private static void Prefix(int _index)
+        {
+            if (_index != MeshDescription.MESH_OPAQUE) return;
+            CustomTexturesReload.RestoreOriginalSlices();
+            CustomTexturesReload.ClearModifiedBanks();
         }
     }
 
@@ -506,10 +707,20 @@ public static class PaintTextures
     // to the GPU, although overhead for it should be minimal.
     // ####################################################################
 
-    private static PaintNormalSmoothing.Plan PatchCustomPaints(int addedPaints, int totalPaints)
+    private static bool IsRetainedPaintAtlas(TextureAtlasBlocks atlas)
     {
+        return atlas != null && lastAlbedoBank != null && lastNormalBank != null &&
+            lastSpecularBank != null &&
+            ReferenceEquals(atlas.diffuseTexture, lastAlbedoBank) &&
+            ReferenceEquals(atlas.normalTexture, lastNormalBank) &&
+            ReferenceEquals(atlas.specularTexture, lastSpecularBank);
+    }
+
+    private static PaintNormalSmoothing.Plan PatchCustomPaints(int addedPaints, int totalPaints,
+        out bool installed, bool forceRebuild = false)
+    {
+        installed = false;
         if (GameManager.IsDedicatedServer) return null;
-        PaintNormalSmoothing.Cancel();
         var paint = MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
         // ToDo: Resize UvMapping in once go here!?
         if (paint == null) throw new Exception("MESH MISSING");
@@ -521,12 +732,25 @@ public static class PaintTextures
             throw new Exception("Normal not a texture2Darray!");
         if (!(atlas.specularTexture is Texture2DArray spec2Darr))
             throw new Exception("Specular not a texture2Darray!");
+        if (!forceRebuild && IsRetainedPaintAtlas(atlas))
+        {
+            if (lastSliceCount != SliceCount || lastBankSize != BankSize ||
+                !string.Equals(lastShaderConfiguration, PaintShader.TextureConfiguration, StringComparison.Ordinal) ||
+                CustomTexturesReload.HasModifiedBanks(atlas))
+                return RebuildRetainedPaints(paint, atlas, addedPaints, totalPaints, out installed);
+            for (int bank = 1; bank < BankCount; bank++)
+                for (int channel = 0; channel < ExtraBanks.Length; channel++)
+                    if (ExtraBanks[channel][bank] == null)
+                        throw new InvalidOperationException("A retained block paint texture bank is missing during prefab-editor reload.");
+            return null;
+        }
+        PaintNormalSmoothing.Cancel();
         var cmds = new CommandBuffer();
         var temporaryTextures = new List<Texture>();
         var normalOwned = new List<Texture>();
         Texture2DArray[] albedoBanks = null, normalBanks = null, specularBanks = null;
         PaintNormalSmoothing.Plan smoothing = null;
-        bool installed = false, completed = false;
+        bool completed = false;
         try
         {
             albedoBanks = ApplyAlbedoTextures(albedo2Darr, cmds, temporaryTextures);
@@ -606,6 +830,9 @@ public static class PaintTextures
                 smoothing.Dispose();
                 smoothing = null;
             }
+            lastAlbedoBank = albedoBanks[0];
+            lastNormalBank = normalBanks[0];
+            lastSpecularBank = specularBanks[0];
             completed = true;
             return smoothing;
         }
@@ -626,6 +853,54 @@ public static class PaintTextures
             {
                 if (!completed) smoothing?.Dispose();
                 MissingPaintTexture.Release();
+            }
+        }
+    }
+
+    private static PaintNormalSmoothing.Plan RebuildRetainedPaints(MeshDescription paint,
+        TextureAtlasBlocks atlas, int addedPaints, int totalPaints, out bool installed)
+    {
+        installed = false;
+        if (WorldStaticData.meshDescCol == null || !ReferenceEquals(paint.TexDiffuse, atlas.diffuseTexture) ||
+            !ReferenceEquals(paint.TexNormal, atlas.normalTexture) || !ReferenceEquals(paint.TexSpecular, atlas.specularTexture))
+            throw new InvalidOperationException("Cannot rebuild inconsistent retained block paint texture banks.");
+        PaintNormalSmoothing.Cancel();
+        CustomTexturesReload.RestoreOriginalSlices();
+        Texture[] previous = { paint.TexDiffuse, paint.TexNormal, paint.TexSpecular };
+        Texture[] sources = new Texture[3];
+        bool[] loaded = new bool[3];
+        try
+        {
+            int quality = GetMipMapOffset();
+            for (int channel = 0; channel < sources.Length; channel++)
+            {
+                ThreadManager.RunCoroutineSync(paint.loadSingleArray(quality, false, (MeshDescription.ETextureType)channel));
+                loaded[channel] = true;
+                sources[channel] = channel == 0 ? paint.TexDiffuse : channel == 1 ? paint.TexNormal : paint.TexSpecular;
+                if (!(sources[channel] is Texture2DArray))
+                    throw new InvalidOperationException("Could not reload an original block paint texture array.");
+            }
+            atlas.diffuseTexture = sources[0];
+            atlas.normalTexture = sources[1];
+            atlas.specularTexture = sources[2];
+            Log.Out("[OcbCustomTextures] Rebuilding retained block paint texture banks for the new world.");
+            return PatchCustomPaints(addedPaints, totalPaints, out installed, true);
+        }
+        finally
+        {
+            if (!installed)
+            {
+                paint.TexDiffuse = atlas.diffuseTexture = previous[0];
+                paint.TexNormal = atlas.normalTexture = previous[1];
+                paint.TexSpecular = atlas.specularTexture = previous[2];
+                for (int i = 0; i < sources.Length; i++)
+                    if (loaded[i]) OcbCustomTextures.ReleaseTexture(sources[i], null);
+            }
+            else
+            {
+                for (int i = 0; i < previous.Length; i++)
+                    OcbCustomTextures.ReleaseTexture(previous[i], null);
+                CustomTexturesReload.ClearModifiedBanks();
             }
         }
     }
@@ -792,9 +1067,12 @@ public static class PaintTextures
         string channel, int channelIndex)
     {
         if (!Ready || GameManager.IsDedicatedServer) return texture;
-        if (channelIndex != 1 && PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired && !PaintMosaicOverrides.HasOverrides)
-            return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
+        if (channelIndex != 1 && PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired && !PaintMosaicOverrides.HasOverrides)
+        {
+            RememberPaintBank(channelIndex, texture);
+            return texture;
+        }
         using (ResetQualitySettings reset = new ResetQualitySettings())
         {
             var cmds = new CommandBuffer();
@@ -847,6 +1125,7 @@ public static class PaintTextures
                     else smoothing.Dispose();
                     smoothing = null;
                 }
+                RememberPaintBank(channelIndex, banks[0]);
                 return banks[0];
             }
             finally
@@ -865,6 +1144,13 @@ public static class PaintTextures
                     MissingPaintTexture.Release();
             }
         }
+    }
+
+    private static void RememberPaintBank(int channel, Texture2DArray bank)
+    {
+        if (channel == 0) lastAlbedoBank = bank;
+        else if (channel == 1) lastNormalBank = bank;
+        else lastSpecularBank = bank;
     }
 
     // ####################################################################

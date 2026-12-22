@@ -168,9 +168,15 @@ internal sealed class PaintNormalRanges : IDisposable
         Texture = null;
     }
 
-    internal static void Clear()
+    internal static void Clear(Texture2DArray retainedBank = null)
     {
-        foreach (var lookup in Lookups.Values) lookup.Dispose();
-        Lookups.Clear();
+        var removed = new List<Texture2DArray>();
+        foreach (var entry in Lookups)
+        {
+            if (retainedBank != null && ReferenceEquals(entry.Key, retainedBank)) continue;
+            entry.Value.Dispose();
+            removed.Add(entry.Key);
+        }
+        foreach (Texture2DArray bank in removed) Lookups.Remove(bank);
     }
 }

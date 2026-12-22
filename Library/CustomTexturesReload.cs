@@ -39,18 +39,25 @@ internal static class CustomTexturesReload
         internal bool QualityMatched;
     }
 
+    /// <summary>Owns a backup of a contiguous range of original slices in one atlas bank.</summary>
+    private sealed class OriginalSlices
+    {
+        internal Texture2DArray Bank;
+        internal Texture2DArray Copy;
+        internal int First;
+        internal int Count;
+    }
+
+    private static readonly Texture2DArray[] ModifiedBanks = new Texture2DArray[3];
+    private static readonly List<OriginalSlices> OriginalBackups = new List<OriginalSlices>();
+
+    /// <summary>Captures texture slices, normal ranges, and smoothing state to restore after a failed mosaic update.</summary>
     private sealed class MosaicSnapshot : IDisposable
     {
-        private sealed class SliceCopy
-        {
-            internal Texture2DArray Bank;
-            internal Texture2DArray Copy;
-            internal int First;
-            internal int Count;
-        }
-
         private readonly Mosaic mosaic;
-        private readonly List<SliceCopy> slices = new List<SliceCopy>();
+        private readonly List<OriginalSlices> slices = new List<OriginalSlices>();
+        private readonly Texture2DArray[] modified = (Texture2DArray[])ModifiedBanks.Clone();
+        private readonly int backupCount = OriginalBackups.Count;
         private readonly Dictionary<PaintNormalSmoothing.Plan, bool[]> invalidation =
             PaintNormalSmoothing.CaptureInvalidation();
         private readonly PaintNormalRanges ranges;
@@ -83,7 +90,7 @@ internal static class CustomTexturesReload
                             int count = Math.Min(mosaic.First + mosaic.Count - index * PaintTextures.BankSize, bank.depth) - first;
                             var copy = new Texture2DArray(bank.width, bank.height, count,
                                 bank.graphicsFormat, TextureCreationFlags.MipChain, bank.mipmapCount);
-                            slices.Add(new SliceCopy { Bank = bank, Copy = copy, First = first, Count = count });
+                            slices.Add(new OriginalSlices { Bank = bank, Copy = copy, First = first, Count = count });
                             copy.Apply(false, true);
                             for (int i = 0; i < count; i++)
                                 for (int mip = 0; mip < bank.mipmapCount; mip++)
@@ -97,18 +104,24 @@ internal static class CustomTexturesReload
         internal void Restore()
         {
             using (new OcbTextureUtils.ResetQualitySettings())
-                foreach (SliceCopy item in slices)
+                foreach (OriginalSlices item in slices)
                     for (int i = 0; i < item.Count; i++)
                         for (int mip = 0; mip < item.Bank.mipmapCount; mip++)
                             Graphics.CopyTexture(item.Copy, i, mip, item.Bank, item.First + i, mip);
             if (ranges != null) ranges.Restore(mosaic.First, rangeValues);
             PaintNormalSmoothing.RestoreInvalidation(invalidation);
+            for (int i = OriginalBackups.Count - 1; i >= backupCount; i--)
+            {
+                UnityEngine.Object.Destroy(OriginalBackups[i].Copy);
+                OriginalBackups.RemoveAt(i);
+            }
+            Array.Copy(modified, ModifiedBanks, modified.Length);
             PaintTexturePreviews.Refresh(mosaic.First, mosaic.Count);
         }
 
         public void Dispose()
         {
-            foreach (SliceCopy item in slices)
+            foreach (OriginalSlices item in slices)
                 if (item.Copy != null) UnityEngine.Object.Destroy(item.Copy);
             slices.Clear();
         }
@@ -143,6 +156,68 @@ internal static class CustomTexturesReload
         {
             foreach (MosaicSnapshot snapshot in snapshots) snapshot.Dispose();
         }
+    }
+
+    internal static bool HasModifiedBanks(TextureAtlas atlas)
+        => atlas != null &&
+            (ModifiedBanks[0] != null && ReferenceEquals(ModifiedBanks[0], atlas.diffuseTexture) ||
+             ModifiedBanks[1] != null && ReferenceEquals(ModifiedBanks[1], atlas.normalTexture) ||
+             ModifiedBanks[2] != null && ReferenceEquals(ModifiedBanks[2], atlas.specularTexture));
+
+    internal static void ClearModifiedBanks()
+    {
+        if (OriginalBackups.Count != 0)
+            throw new InvalidOperationException("Original block paint atlas slices have not been restored.");
+        Array.Clear(ModifiedBanks, 0, ModifiedBanks.Length);
+    }
+
+    private static void MarkModified(Texture2DArray[] banks, Mosaic mosaic, int channel)
+    {
+        int bankSize = PaintTextures.BankSize;
+        int firstBank = mosaic.First / bankSize;
+        int lastBank = (mosaic.First + mosaic.Count - 1) / bankSize;
+        for (int index = firstBank; index <= lastBank; index++)
+        {
+            Texture2DArray bank = banks[index];
+            if (bank.name.StartsWith("extended_", StringComparison.Ordinal)) continue;
+            int first = Math.Max(mosaic.First - index * bankSize, 0);
+            int count = Math.Min(mosaic.First + mosaic.Count - index * bankSize, bank.depth) - first;
+            if (OriginalBackups.Exists(entry => ReferenceEquals(entry.Bank, bank) &&
+                entry.First == first && entry.Count == count)) continue;
+            var copy = new Texture2DArray(bank.width, bank.height, count,
+                bank.graphicsFormat, TextureCreationFlags.MipChain, bank.mipmapCount);
+            try
+            {
+                copy.Apply(false, true);
+                using (new OcbTextureUtils.ResetQualitySettings())
+                    for (int i = 0; i < count; i++)
+                        for (int mip = 0; mip < bank.mipmapCount; mip++)
+                            Graphics.CopyTexture(bank, first + i, mip, copy, i, mip);
+                OriginalBackups.Add(new OriginalSlices { Bank = bank, Copy = copy, First = first, Count = count });
+            }
+            catch { UnityEngine.Object.Destroy(copy); throw; }
+        }
+        ModifiedBanks[channel] = banks[0];
+    }
+
+    internal static void RestoreOriginalSlices()
+    {
+        if (OriginalBackups.Count == 0) return;
+        CustomTexturesCmd.NotifyAtlasChanged("opaque");
+        using (new OcbTextureUtils.ResetQualitySettings())
+            foreach (OriginalSlices backup in OriginalBackups)
+            {
+                if (backup.Bank == null)
+                {
+                    Log.Warning("[OcbCustomTextures] An original block paint atlas was destroyed before its temporary changes could be restored.");
+                    continue;
+                }
+                for (int i = 0; i < backup.Count; i++)
+                    for (int mip = 0; mip < backup.Bank.mipmapCount; mip++)
+                        Graphics.CopyTexture(backup.Copy, i, mip, backup.Bank, backup.First + i, mip);
+            }
+        foreach (OriginalSlices backup in OriginalBackups) UnityEngine.Object.Destroy(backup.Copy);
+        OriginalBackups.Clear();
     }
 
     /// <summary>Dispatches a custom texture or shader reload command.</summary>
@@ -358,7 +433,7 @@ internal static class CustomTexturesReload
             return;
         }
         TextureAssetUrl.ClearDiskCache();
-        using (var snapshot = new MosaicSnapshot(mesh.textureAtlas, mosaic))
+        RunMosaicTransaction(mesh.textureAtlas, new[] { mosaic }, () =>
         {
             PaintNormalSmoothing.Plan smoothing = null;
             try
@@ -374,19 +449,8 @@ internal static class CustomTexturesReload
                     smoothing = null;
                 }
             }
-            catch (Exception error)
-            {
-                try { snapshot.Restore(); PaintTexturePreviews.Refresh(mosaic.First, mosaic.Count); }
-                catch (Exception restoreError)
-                {
-                    throw new InvalidOperationException("Mosaic reload failed: " + error.Message +
-                        "; restoring its previous state also failed: " + restoreError.Message,
-                        new AggregateException(error, restoreError));
-                }
-                throw;
-            }
             finally { smoothing?.Dispose(); }
-        }
+        });
         Log.Out("[OcbCustomTextures] Reloaded block paint texture ID {0} ({1} slices).", id, mosaic.Count);
     }
 
@@ -416,9 +480,9 @@ internal static class CustomTexturesReload
     private static PaintNormalSmoothing.Plan ReloadMosaic(MeshDescription mesh, Mosaic mosaic, List<TextureConfig> configs)
     {
         TextureAtlas atlas = mesh.textureAtlas;
-        GetMosaicBanks(atlas.diffuseTexture as Texture2DArray, mosaic, 0);
+        var albedoBanks = GetMosaicBanks(atlas.diffuseTexture as Texture2DArray, mosaic, 0);
         var normalBanks = GetMosaicBanks(atlas.normalTexture as Texture2DArray, mosaic, 1);
-        GetMosaicBanks(atlas.specularTexture as Texture2DArray, mosaic, 2);
+        var specularBanks = GetMosaicBanks(atlas.specularTexture as Texture2DArray, mosaic, 2);
         if (configs.Count == 0) return null;
         PaintNormalPipeline.Source[] normalSources = null;
         if (normalBanks[0].format == TextureFormat.BC5 &&
@@ -444,6 +508,9 @@ internal static class CustomTexturesReload
                     AddCopy(copies, temporary, atlas, 1, slice, config.Normal, i, "assets/defaultnormal.png", normalSources);
                     AddCopy(copies, temporary, atlas, 2, slice, config.Specular, i, "assets/defaultspecular.png", null);
                 }
+            MarkModified(albedoBanks, mosaic, 0);
+            MarkModified(normalBanks, mosaic, 1);
+            MarkModified(specularBanks, mosaic, 2);
             PaintNormalSmoothing.Invalidate(mosaic.First, mosaic.Count);
             PaintNormalRanges ranges = PaintNormalRanges.Get(normalBanks[0]);
             if (ranges != null) ranges.RestoreIdentity(normalBanks, mosaic.First, mosaic.Count, PaintTextures.BankSize);
@@ -644,6 +711,7 @@ internal static class CustomTexturesReload
                         UnityEngine.Object.Destroy(slice);
                     }
                 }
+                MarkModified(banks, mosaic, channel);
                 if (channel == 1) PaintNormalSmoothing.Invalidate(mosaic.First, mosaic.Count);
                 if (normalRanges != null)
                 {
