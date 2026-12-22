@@ -88,36 +88,36 @@ internal static class ExtendedImposterTextures
     sealed class PrefabSaveState
     {
         internal bool IgnorePaintTextures;
-        internal bool NeedsSaving;
     }
 
     /// <summary>Restores paint-ignore state and leaves a failed prefab marked dirty instead of appearing safely saved.</summary>
     [HarmonyPatch(typeof(PrefabEditModeManager), "SaveVoxelPrefab")]
     static class PrefabSaveStatePatch
     {
-        static void Prefix(PrefabEditModeManager __instance,
-            out PrefabSaveState __state)
+        static void Prefix(out PrefabSaveState __state)
         {
             __state = new PrefabSaveState
             {
-                IgnorePaintTextures = Chunk.IgnorePaintTextures,
-                NeedsSaving = __instance.NeedsSaving
+                IgnorePaintTextures = Chunk.IgnorePaintTextures
             };
         }
 
-        static void Postfix(PrefabEditModeManager __instance, bool __result,
-            PrefabSaveState __state)
+        static void Postfix(PrefabEditModeManager __instance, bool __result)
         {
-            if (!__result && __state.NeedsSaving)
+            if (!__result && __instance.VoxelPrefab != null)
                 __instance.NeedsSaving = true;
         }
 
-        static Exception Finalizer(PrefabSaveState __state,
-            Exception __exception)
+        static Exception Finalizer(PrefabEditModeManager __instance, PrefabSaveState __state,
+            ref bool __result, Exception __exception)
         {
             if (__state != null)
                 Chunk.IgnorePaintTextures = __state.IgnorePaintTextures;
-            return __exception;
+            if (__exception == null) return null;
+            if (__instance.VoxelPrefab != null) __instance.NeedsSaving = true;
+            __result = false;
+            Log.Error("[OcbCustomTextures] Prefab save failed; some files may already have been written: {0}", __exception);
+            return null;
         }
     }
 

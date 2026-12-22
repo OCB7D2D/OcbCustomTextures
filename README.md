@@ -28,6 +28,7 @@ Custom terrain textures are provided by the [OcbMicroSplat core mod](https://git
 
 - Persist paint IDs through 1023 while preserving existing worlds.
 - Keep extended paint on items and across block, selection, prefab edits.
+- Stage and recover prefab saves; protect unsaved edits during bulk operations.
 - Split guides covering block paints, grass/plants, and console commands.
 - Prevent block-paint textures from exceeding graphics-device atlas limits.
 - Add a texture-array surface shader for block-paint textures.
