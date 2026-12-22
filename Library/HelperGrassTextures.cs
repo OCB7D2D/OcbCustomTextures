@@ -58,7 +58,7 @@ public class HelperGrassTextures
 
         if (mt1 == nmt1 && mt2 == nmt2 && mt3 == nmt3) return;
 
-        Log.Out("Reloading {0}", path);
+        Log.Out("[OcbCustomTextures] Reloading {0}", path);
 
         //DumpTexure2D(albedo_atlas, "Mods/OcbCustomTexturesPlants/org-grass-albedo-atlas.png");
         //DumpTexure2D(norm_atlas, "Mods/OcbCustomTexturesPlants/org-grass-norm-atlas.png");
@@ -76,7 +76,7 @@ public class HelperGrassTextures
 
         if (do1 || all)
         {
-            Log.Out("Reloading Albedo");
+            Log.Out("[OcbCustomTextures] Reloading Albedo");
             var new_albedo = LoadTexture($"{path}.albedo.png");
             try
             {
@@ -102,7 +102,7 @@ public class HelperGrassTextures
 
         if (do2 || all)
         {
-            Log.Out("Reloading Normal");
+            Log.Out("[OcbCustomTextures] Reloading Normal");
             var new_normal = LoadTexture($"{path}.normal.png");
             try
             {
@@ -162,7 +162,7 @@ public class HelperGrassTextures
 
         if (do3 || all)
         {
-            Log.Out("Reloading Specular");
+            Log.Out("[OcbCustomTextures] Reloading Specular");
             var new_spec = LoadTexture($"{path}.aost.png");
             try
             {

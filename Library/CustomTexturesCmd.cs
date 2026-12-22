@@ -38,21 +38,21 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
             case "water": index = MeshDescription.MESH_WATER; break;
             case "decals": index = MeshDescription.MESH_DECALS; break;
             default:
-                Log.Warning("Invalid mesh {0}", name);
+                Log.Warning("[OcbCustomTextures] Invalid mesh {0}", name);
                 return null;
         }
 
         if (MeshDescription.meshes == null ||
             (uint)index >= MeshDescription.meshes.Length)
         {
-            Log.Warning("Mesh {0} is not available", name);
+            Log.Warning("[OcbCustomTextures] Mesh {0} is not available", name);
             return null;
         }
 
         MeshDescription mesh = MeshDescription.meshes[index];
         if (mesh == null || mesh.textureAtlas == null)
         {
-            Log.Warning("Mesh atlas {0} is not available", name);
+            Log.Warning("[OcbCustomTextures] Mesh atlas {0} is not available", name);
             return null;
         }
         return mesh;
@@ -299,7 +299,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                     }
                     if (grassOwner == null)
                     {
-                        Log.Warning("Cannot run grass helper without a game manager");
+                        Log.Warning("[OcbCustomTextures] Cannot run grass helper without a game manager");
                         break;
                     }
                     if (GrassHelperRunner == null)
@@ -310,7 +310,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                             !int.TryParse(_params[3], System.Globalization.NumberStyles.Integer,
                                 System.Globalization.CultureInfo.InvariantCulture, out int second))
                         {
-                            Log.Error("Grass helper coordinates must be integers.");
+                            Log.Error("[OcbCustomTextures] Grass helper coordinates must be integers.");
                             break;
                         }
                         GrassHelperOwner = grassOwner;

@@ -140,7 +140,7 @@ public static class OcbTextureUtils
                     width < 1 || height < 1 || width > SystemInfo.maxTextureSize || height > SystemInfo.maxTextureSize ||
                     (long)width * height > MaxOnDemandPixels)
                 {
-                    Log.Error("Invalid on-demand texture dimensions: {0}", asset);
+                    Log.Error("[OcbCustomTextures] Invalid on-demand texture dimensions: {0}", asset);
                     return null;
                 }
                 bool rgba = parts.Length == 6;
@@ -157,7 +157,7 @@ public static class OcbTextureUtils
                     float.IsInfinity(green) || float.IsNaN(blue) || float.IsInfinity(blue) ||
                     (rgba && (float.IsNaN(alpha) || float.IsInfinity(alpha))))
                 {
-                    Log.Error("Invalid on-demand texture color: {0}", asset);
+                    Log.Error("[OcbCustomTextures] Invalid on-demand texture color: {0}", asset);
                     return null;
                 }
                 Color color = new Color(red, green, blue, rgba ? alpha : 1);
@@ -181,12 +181,12 @@ public static class OcbTextureUtils
             }
             else
             {
-                Log.Error("Invalid on-demand texture {0}", asset);
+                Log.Error("[OcbCustomTextures] Invalid on-demand texture {0}", asset);
             }
         }
         else
         {
-            Log.Error("Can't load texture from disk {0}", asset);
+            Log.Error("[OcbCustomTextures] Can't load texture from disk {0}", asset);
         }
         return null;
     }
@@ -247,7 +247,7 @@ public static class OcbTextureUtils
     {
         if (src is Texture2DArray arr) arr.SetPixelData(pixels, mip, idx);
         else if (src is Texture2D tex) tex.SetPixelData(pixels, mip);
-        else Log.Error("Invalid texture type to set pixels");
+        else Log.Error("[OcbCustomTextures] Invalid texture type to set pixels");
     }
 
     public static void ApplyPixelData(
@@ -256,7 +256,7 @@ public static class OcbTextureUtils
     {
         if (src is Texture2DArray arr) arr.Apply(updateMipmaps, makeNoLongerReadable);
         else if (src is Texture2D tex) tex.Apply(updateMipmaps, makeNoLongerReadable);
-        else Log.Error("Invalid texture type to apply pixels");
+        else Log.Error("[OcbCustomTextures] Invalid texture type to apply pixels");
     }
 
     // Copy `src` into `dst[idx]`, assuming that
@@ -271,18 +271,18 @@ public static class OcbTextureUtils
     {
         if (dst == null || src == null)
         {
-            Log.Error("Can't patch texture: destination or source is missing");
+            Log.Error("[OcbCustomTextures] Can't patch texture: destination or source is missing");
             return;
         }
         if (dstidx < 0)
         {
-            Log.Error("Can't patch texture: invalid destination index {0}", dstidx);
+            Log.Error("[OcbCustomTextures] Can't patch texture: invalid destination index {0}", dstidx);
             return;
         }
         if (src is Texture2DArray srcArray &&
             (srcidx < 0 || srcidx >= srcArray.depth))
         {
-            Log.Error("Can't patch texture: invalid source array index {0}", srcidx);
+            Log.Error("[OcbCustomTextures] Can't patch texture: invalid source array index {0}", srcidx);
             return;
         }
         var offset = GetMipMapOffset();
@@ -290,7 +290,7 @@ public static class OcbTextureUtils
         // Given that we don't do this often, not much to gain
         if (offset >= src.mipmapCount)
         {
-            Log.Error("Texture quality mipmap offset {0} exceeds source mipmaps {1}",
+            Log.Error("[OcbCustomTextures] Texture quality mipmap offset {0} exceeds source mipmaps {1}",
                 offset, src.mipmapCount);
             return;
         }

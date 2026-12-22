@@ -398,7 +398,7 @@ public static class OpaqueTextures
                 else if (addedBytes > 0)
                     Log.Out("Custom opaque {0} atlas adds an estimated {1:F2} MiB of GPU texture storage.",
                         channel, ToMiB(addedBytes));
-                Log.Out("Patched: {0}", patched);
+                Log.Out("[OcbCustomTextures] Patched: {0}", patched);
                 return patched;
             }
             finally

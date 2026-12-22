@@ -5,6 +5,11 @@ using System.Reflection;
 using System.Xml.Linq;
 using UnityEngine;
 
+/// <summary>
+/// Initializes the mod's Harmony patches and shared texture resources, resolves
+/// named paint references before vanilla parses block XML, and manages runtime
+/// texture lifetime.
+/// </summary>
 public class OcbCustomTextures : IModApi
 {
 
@@ -19,7 +24,7 @@ public class OcbCustomTextures : IModApi
 
     public void InitMod(Mod mod)
     {
-        Log.Out("OCB Harmony Patch: " + GetType().ToString());
+        Log.Out("[OcbCustomTextures] OCB Harmony Patch: " + GetType().ToString());
         Harmony harmony = new Harmony(GetType().ToString());
         harmony.PatchAll(Assembly.GetExecutingAssembly());
         GrassBundle = System.IO.Path.Combine(mod.Path, "Resources/Grass.unity3d");
@@ -50,6 +55,7 @@ public class OcbCustomTextures : IModApi
     // Therefore we hook before the actual parsing to patch the XML
     // ####################################################################
 
+    /// <summary>Resolves named texture references before vanilla parses blocks, then applies grass after its XML is available.</summary>
     [HarmonyPatch(typeof(BlocksFromXml), "CreateBlocks")]
     static class BlocksFromXmlCreateBlocksPrefix
     {
@@ -90,7 +96,7 @@ public class OcbCustomTextures : IModApi
         // Check that result is now in a valid format for vanilla
         // Otherwise this will error down the block loading chain
         if (!resolved.All(x => x >= '0' && x <= '9' || x == ','))
-            Log.Error("Texture name(s) not resolved: {0}", resolved);
+            Log.Error("[OcbCustomTextures] Texture name(s) not resolved: {0}", resolved);
     }
 
     // Resolve list of named textures to list of numeric ids
@@ -125,6 +131,7 @@ public class OcbCustomTextures : IModApi
     // direct way to see if calling unload is legal or not.
     // ####################################################################
 
+    /// <summary>Retires generated extended textures instead of asking Unity's asset-unload path to unload runtime objects.</summary>
     [HarmonyPatch(typeof(MeshDescription), "Unload")]
     static class MeshDescriptionUnload
     {
@@ -147,13 +154,13 @@ public class OcbCustomTextures : IModApi
         if (org == null) return;
         if (addressable)
         {
-            Log.Out("Release: {0}", org);
+            Log.Out("[OcbCustomTextures] Release: {0}", org);
             if (!org.name.StartsWith("extended_"))
                 LoadManager.ReleaseAddressable(org);
         }
         else
         {
-            Log.Out("Unload: {0}", org);
+            Log.Out("[OcbCustomTextures] Unload: {0}", org);
             if (!org.name.StartsWith("extended_"))
                 Resources.UnloadAsset(org);
         }

@@ -5,6 +5,10 @@ using System.Xml.Linq;
 using UnityEngine;
 using static OcbTextureUtils;
 
+/// <summary>
+/// Validates custom grass definitions, preserves their UV mappings, and packs
+/// their channel images into the game's grass atlas.
+/// </summary>
 public static class GrassTextures
 {
 
@@ -50,6 +54,7 @@ public static class GrassTextures
 
     // Not really necessary to do this in two steps
     // Nice to have in case we need to move the call
+    /// <summary>Rebuilds grass UV layouts and stages the atlas mappings for installation after XML loading.</summary>
     public static void InitGrassConfig()
     {
         if (CustomGrass.Count == 0) return;
@@ -114,6 +119,7 @@ public static class GrassTextures
     // ####################################################################
     // ####################################################################
 
+    /// <summary>Creates and installs the packed grass channel textures on clients once the game's atlas is ready.</summary>
     public static void ExecuteGrassPatching(MeshDescription grass)
     {
         if (GameManager.IsDedicatedServer || Tilings.List.Count == 0) return;
@@ -207,7 +213,7 @@ public static class GrassTextures
     {
         if (AlbedoAtlas == null || NormalAtlas == null || AostAtlas == null)
         {
-            Log.Error("Can't patch grass atlas: bundled source texture is missing");
+            Log.Error("[OcbCustomTextures] Can't patch grass atlas: bundled source texture is missing");
             return;
         }
 
@@ -287,6 +293,7 @@ public static class GrassTextures
 
     // Hook into xml reader for paintings, but will need to wait
     // until the original coroutine is finished (see hook below)
+    /// <summary>Parses grass definitions after block-texture XML loading so atlas UV data is available for packing.</summary>
     [HarmonyPatch(typeof(BlockTexturesFromXML), "CreateBlockTextures")]
     public class BlockTexturesFromXMLCreateBlockTexturesPostfix
     {
