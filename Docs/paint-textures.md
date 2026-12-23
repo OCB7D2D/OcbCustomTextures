@@ -86,10 +86,15 @@ and placement:
 
 The framework supports block-paint IDs from 1 through 1023; ID 0 remains
 reserved for unpainted faces. Named custom paint IDs are persisted per world
-and synchronized with joining clients, so keep each name stable. The prefab
-editor and prefab playtesting share their own persistent mapping in
-`Saves/Empty/PrefabEditor/paintmappings.nim`. Removed paints keep their ID
-reserved and render with a generated red prohibition symbol rather than having
+and synchronized with joining clients, so keep each name stable. Prefab exports
+also contain a `.paints.nim` sidecar that maps numeric paint IDs to those stable
+names; loading the prefab re-maps custom paints to the destination world or
+prefab-editor mapping. If no ID is left for a paint, the log names it, its faces
+are unpainted, and the prefab can't be saved, so the paint isn't lost. The prefab
+editor also refuses to load a prefab with a damaged sidecar. The prefab editor
+and prefab playtesting share their own persistent mapping in `Saves/Empty/PrefabEditor/paintmappings.nim`. Removed
+paints keep their ID reserved and render with a generated red prohibition symbol
+rather than having
 that ID silently reassigned. High IDs also work with `ImposterExchange` texture
 overrides in prefab and runtime imposter generation. Prefab files store numeric
 paint IDs without the world mapping, so verify IDs or repaint affected faces

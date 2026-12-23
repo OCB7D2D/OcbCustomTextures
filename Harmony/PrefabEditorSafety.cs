@@ -41,6 +41,8 @@ internal static class PrefabEditorSafety
                 !SdFile.Exists(prefix + ".xml.ocb-backup") &&
                 !SdFile.Exists(prefix + ".blocks.nim") &&
                 !SdFile.Exists(prefix + ".blocks.nim.ocb-backup") &&
+                !SdFile.Exists(prefix + PaintIdMappings.PrefabPaintMappingSuffix) &&
+                !SdFile.Exists(prefix + PaintIdMappings.PrefabPaintMappingSuffix + ".ocb-backup") &&
                 !SdFile.Exists(prefix + ".ins") &&
                 !SdFile.Exists(prefix + ".ins.ocb-backup") &&
                 !SdFile.Exists(prefix + "_signs.xml") &&
@@ -141,6 +143,16 @@ internal static class PrefabEditorSafety
                                 throw new IOException("The staged prefab block mapping is incomplete.");
                         }
                 files.Add(mapping);
+
+                SaveFile paintMapping = FileFor(PaintIdMappings.PrefabPaintMappingSuffix);
+                if (!SdFile.Exists(paintMapping.Source))
+                    throw new IOException("The staged prefab paint mapping could not be found.");
+                RequireFile(paintMapping.Source);
+                files.Add(paintMapping);
+            }
+            else
+            {
+                files.Add(FileFor(PaintIdMappings.PrefabPaintMappingSuffix, true));
             }
             SaveFile inside = FileFor(".ins", !prefab.IsCullThisPrefab());
             if (!inside.Remove) RequireInsideData(inside.Source);
@@ -326,6 +338,11 @@ internal static class PrefabEditorSafety
             bool _createMapping, ref bool __result, out SaveTransaction __state)
         {
             __state = null;
+            if (!PaintIdMappings.CanSavePrefab(__instance, _location))
+            {
+                __result = false;
+                return false;
+            }
             PrefabEditModeManager manager = PrefabEditModeManager.Instance;
             if (manager == null || !manager.IsActive() || !ReferenceEquals(manager.VoxelPrefab, __instance)) return true;
             try
@@ -342,11 +359,45 @@ internal static class PrefabEditorSafety
             }
         }
 
-        static void Postfix(Prefab __instance, ref bool __result, SaveTransaction __state)
+        public static void Postfix(Prefab __instance,
+            ref PathAbstractions.AbstractedLocation _location,
+            bool _createMapping, ref bool __result,
+            SaveTransaction __state)
         {
-            if (__state == null || !__result) return;
+            if (!__result) return;
+            if (__state == null)
+            {
+                string sidecar = _location.FullPathNoExtension +
+                    PaintIdMappings.PrefabPaintMappingSuffix;
+                try
+                {
+                    if (_createMapping)
+                        PaintIdMappings.WritePrefabPaintMapping(__instance, sidecar);
+                    // An old sidecar would translate the new paint IDs on load
+                    else if (SdFile.Exists(sidecar))
+                        SdFile.Delete(sidecar);
+                }
+                catch (Exception error)
+                {
+                    __result = false;
+                    Log.Error("[OcbCustomTextures] Prefab {0} was saved without its custom paint names, so its paints may be wrong. Save it again: {1}",
+                        _location, error);
+                    // An old sidecar would translate the new IDs to wrong paints,
+                    // while without one they are at least right in this world
+                    try { if (SdFile.Exists(sidecar)) SdFile.Delete(sidecar); }
+                    catch (Exception deleteError)
+                    {
+                        Log.Error("[OcbCustomTextures] Delete {0} before loading prefab {1} again, or its paints will be wrong: {2}",
+                            sidecar, _location, deleteError.Message);
+                    }
+                }
+                return;
+            }
             try
             {
+                if (_createMapping)
+                    PaintIdMappings.WritePrefabPaintMapping(__instance,
+                        __state.Staged.FullPathNoExtension + PaintIdMappings.PrefabPaintMappingSuffix);
                 __state.Commit(__instance);
             }
             catch (Exception error)
@@ -415,7 +466,7 @@ internal static class PrefabEditorSafety
         }
     }
 
-    /// <summary>Rejects recovery paths and unfinished saves while logging why a prefab cannot be loaded.</summary>
+    /// <summary>Rejects recovery paths, unfinished saves and damaged paint mappings while logging why a prefab cannot be loaded.</summary>
     internal static bool CanLoadPrefab(PathAbstractions.AbstractedLocation location)
     {
         if (location.Type == PathAbstractions.EAbstractedLocationType.None) return true;
@@ -424,12 +475,18 @@ internal static class PrefabEditorSafety
             Log.Error("[OcbCustomTextures] Cannot load a prefab from a recovery directory: {0}", location);
             return false;
         }
-        try { EnsureNoPendingSave(location); return true; }
+        try
+        {
+            EnsureNoPendingSave(location);
+            if (PaintIdMappings.CanReadPrefabMapping(location.FullPathNoExtension +
+                PaintIdMappings.PrefabPaintMappingSuffix)) return true;
+            PaintIdMappings.LogUnreadableMapping(location);
+        }
         catch (Exception error)
         {
             Log.Error("[OcbCustomTextures] Cannot load prefab {0}: {1}", location, error);
-            return false;
         }
+        return false;
     }
 
     /// <summary>Rejects recovery folders and unfinished-save markers before the editor loads a prefab.</summary>

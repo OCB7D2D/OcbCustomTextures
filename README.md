@@ -31,6 +31,7 @@ mod](https://github.com/OCB7D2D/OcbMicroSplat).
 
 ### Unreleased
 
+- Keep the custom paints of prefabs when loading them in another world
 - Prefix log messages with the mod name
 - For modders: keep `ct grasshelper` running when an image cannot be decoded
 - For modders: `Utils/OcbTextureUtils.cs` can be copied into other mods
