@@ -1,6 +1,8 @@
 # Console commands
 
-Open the 7 Days to Die console with **F1** and enter commands while the mod is loaded. Commands are available as either `ct` or `CustomTextures`; examples below use the shorter `ct` alias.
+Open the 7 Days to Die console with **F1** and enter commands while the mod is
+loaded. Commands are available as either `ct` or `CustomTextures`; examples
+below use the shorter `ct` alias.
 
 ## Dump a texture atlas
 
@@ -9,7 +11,15 @@ ct dump <mesh>
 ct dump stop
 ```
 
-Supported mesh names are `opaque`, `terrain`, `grass`, `models`, `transparent`, `water`, and `decals`. A dump writes PNGs under `export/<mesh>` in the game directory; block-paint output includes albedo, normal, and Specular/MOER slices, with albedo files using the `.albedo.png` suffix. Dumps run incrementally and can cause brief frame drops. Only one dump can run at a time. Use `ct dump stop` to cancel it; files already written remain. A dump also stops if its atlas changes, for example during texture reload or deferred normal processing; wait for updates to finish and run it again. Progress and completion are reported in the log.
+Supported mesh names are `opaque`, `terrain`, `grass`, `models`, `transparent`,
+`water`, and `decals`. A dump writes PNGs under `export/<mesh>` in the game
+directory; block-paint output includes albedo, normal, and Specular/MOER
+slices, with albedo files using the `.albedo.png` suffix. Dumps run
+incrementally and can cause brief frame drops. Only one dump can run at a time.
+Use `ct dump stop` to cancel it; files already written remain. A dump also
+stops if its atlas changes, for example during texture reload or deferred
+normal processing; wait for updates to finish and run it again. Progress and
+completion are reported in the log.
 
 ## Inspect UV mappings
 
@@ -17,7 +27,10 @@ Supported mesh names are `opaque`, `terrain`, `grass`, `models`, `transparent`, 
 ct uvs <mesh>
 ```
 
-Use a supported mesh name from the list above. The command logs each mapped index, texture name, and UV rectangle, followed by the mapping capacity. For block-paint overrides and reloads, use the numeric atlas texture ID shown by `ct uvs opaque`—not the named ID from a pack’s XML.
+Use a supported mesh name from the list above. The command logs each mapped
+index, texture name, and UV rectangle, followed by the mapping capacity. For
+block-paint overrides and reloads, use the numeric atlas texture ID shown by
+`ct uvs opaque`—not the named ID from a pack’s XML.
 
 ## Inspect or change the block-paint shader
 
@@ -32,9 +45,19 @@ ct shader load <bundle?asset>
 ct load shader [bundle?asset]
 ```
 
-`ct shader` and `ct shader status` report whether the custom shader is selected and active. `on`, `off`, and `toggle` change the in-memory selection; the configured selection is restored when world-global settings are loaded again. `reload` reloads the configured or currently selected shader. `load` selects and loads a shader from a bundle asset path. The equivalent `ct load shader` command reloads the current selection, and its optional argument selects another `bundle?asset` path for the current graphics API.
+`ct shader` and `ct shader status` report whether the custom shader is selected
+and active. `on`, `off`, and `toggle` change the in-memory selection; the
+configured selection is restored when world-global settings are loaded again.
+`reload` reloads the configured or currently selected shader. `load` selects
+and loads a shader from a bundle asset path. The equivalent `ct load shader`
+command reloads the current selection, and its optional argument selects
+another `bundle?asset` path for the current graphics API.
 
-The custom shader cannot be disabled while multiple texture banks or BC5 block-paint normals are active. A replacement bundle must support the texture-bank properties and variants in use, plus the required BC5 and normal-range properties when those features are enabled. See the [paint guide](paint-textures.md) before substituting a shader bundle.
+The custom shader cannot be disabled while multiple texture banks or BC5
+block-paint normals are active. A replacement bundle must support the
+texture-bank properties and variants in use, plus the required BC5 and
+normal-range properties when those features are enabled. See the [paint
+guide](paint-textures.md) before substituting a shader bundle.
 
 ## Reload a block-paint texture mosaic
 
@@ -44,13 +67,30 @@ ct load texture <id> unload
 ct load texture <id> <albedo|normal|specular> <image.png>
 ```
 
-These commands require an active client world with the block-paint arrays loaded. `<id>` is a mapped numeric texture ID from `ct uvs opaque`; the command reloads or replaces the entire tile mosaic containing that ID.
+These commands require an active client world with the block-paint arrays
+loaded. `<id>` is a mapped numeric texture ID from `ct uvs opaque`; the command
+reloads or replaces the entire tile mosaic containing that ID.
 
-- `ct load texture <id>` reloads configured paint sources and world-global mosaic overrides for that mosaic, including changed standalone files. If loading fails, it attempts to restore the previous mosaic and reports any restoration failure.
-- `ct load texture <id> unload` releases the source bundles from the game’s cache without destroying textures already in use. Replace the bundle files, then run the first command to load them again.
-- The channel form temporarily replaces one mosaic channel from a standalone PNG file. `diffuse` aliases `albedo`, and `moer` aliases `specular`. The PNG must be a grid of square tiles matching the mosaic, in top-to-bottom, left-to-right order. Normal PNGs use RGB normal encoding; the loader moves X into alpha for the block-paint conversion path. If loading fails, it attempts to restore the previous mosaic and reports any restoration failure.
+- `ct load texture <id>` reloads configured paint sources and world-global
+  mosaic overrides for that mosaic, including changed standalone files. If
+  loading fails, it attempts to restore the previous mosaic and reports any
+  restoration failure.
+- `ct load texture <id> unload` releases the source bundles from the game’s
+  cache without destroying textures already in use. Replace the bundle files,
+  then run the first command to load them again.
+- The channel form temporarily replaces one mosaic channel from a standalone
+  PNG file. `diffuse` aliases `albedo`, and `moer` aliases `specular`. The
+  PNG must be a grid of square tiles matching the mosaic, in top-to-bottom,
+  left-to-right order. Normal PNGs use RGB normal encoding; the loader moves
+  X into alpha for the block-paint conversion path. If loading fails, it
+  attempts to restore the previous mosaic and reports any restoration
+  failure.
 
-PNG patching supports BC1/DXT1, BC3/DXT5, BC5, RGB24, and RGBA32 destination arrays (normal images require an alpha channel for X when the destination is BC3). Height and MicroSplat reloads are not available. Temporary replacements last until the texture arrays or configured sources are reloaded, or the world is reloaded.
+PNG patching supports BC1/DXT1, BC3/DXT5, BC5, RGB24, and RGBA32 destination
+arrays (normal images require an alpha channel for X when the destination is
+BC3). Height and MicroSplat reloads are not available. Temporary replacements
+last until the texture arrays or configured sources are reloaded, or the world
+is reloaded.
 
 ## Live grass texture helper (mod development)
 
@@ -58,7 +98,13 @@ PNG patching supports BC1/DXT1, BC3/DXT5, BC5, RGB24, and RGBA32 destination arr
 ct grasshelper <image-base-path> <column> <row>
 ```
 
-This development helper watches three 512 × 512 files named `<image-base-path>.albedo.png`, `<image-base-path>.normal.png`, and `<image-base-path>.aost.png`, then copies changed images into the live grass atlas. The column and row are zero-based atlas grid coordinates; use `ct dump grass` to inspect the atlas. Run the command again to stop the watcher. This changes only the running game’s atlas and is intended for iteration, not as a substitute for shipping a configured texture pack.
+This development helper watches three 512 × 512 files named
+`<image-base-path>.albedo.png`, `<image-base-path>.normal.png`, and
+`<image-base-path>.aost.png`, then copies changed images into the live grass
+atlas. The column and row are zero-based atlas grid coordinates; use `ct dump
+grass` to inspect the atlas. Run the command again to stop the watcher. This
+changes only the running game’s atlas and is intended for iteration, not as a
+substitute for shipping a configured texture pack.
 
 ## Related guides
 

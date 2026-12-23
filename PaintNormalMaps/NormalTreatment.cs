@@ -17,6 +17,7 @@ internal static class PaintNormalTreatment
         internal float Strength;
         internal float MipFloor;
         internal bool ApplyTreatment;
+        internal bool FromOpaque;
     }
 
     private static readonly List<Settings> definitions = new List<Settings>();
@@ -53,12 +54,14 @@ internal static class PaintNormalTreatment
 
     internal static void ParseOpaque(XElement element, DynamicProperties props)
     {
+        string id = (string)element.Attribute("id");
+        definitions.RemoveAll(settings => settings.FromOpaque &&
+            string.Equals(settings.Id, id, StringComparison.Ordinal));
         bool hasBlur = props.Values.TryGetValue("NormalBlur", out string blur);
         bool hasStrength = props.Values.TryGetValue("NormalStrength", out string strength);
         bool hasMipFloor = props.Values.TryGetValue("NormalMipFloor", out string mipFloor);
         if (!hasBlur && !hasStrength && !hasMipFloor) return;
 
-        string id = (string)element.Attribute("id");
         float parsedBlur = 0f, parsedStrength = 1f, parsedMipFloor = 0f;
         if (string.IsNullOrWhiteSpace(id) ||
             (hasBlur && (!float.TryParse(blur, NumberStyles.Float, CultureInfo.InvariantCulture, out parsedBlur) ||
@@ -74,7 +77,8 @@ internal static class PaintNormalTreatment
             Blur = parsedBlur,
             Strength = parsedStrength,
             MipFloor = parsedMipFloor,
-            ApplyTreatment = hasBlur || hasStrength
+            ApplyTreatment = hasBlur || hasStrength,
+            FromOpaque = true
         });
     }
 
@@ -122,8 +126,13 @@ internal static class PaintNormalTreatment
 
     private static void Add(CustomTexturesReload.Mosaic mosaic, Settings settings)
     {
-        if (mosaics.ContainsKey(mosaic.First))
-            throw new InvalidOperationException("Duplicate block paint normal treatment for mosaic " + mosaic.First + ".");
+        if (mosaics.TryGetValue(mosaic.First, out Settings previous))
+        {
+            if (!string.Equals(previous.Id, settings.Id, StringComparison.Ordinal))
+                throw new InvalidOperationException("Duplicate block paint normal treatment for mosaic " + mosaic.First + ".");
+            mosaics[mosaic.First] = settings;
+            return;
+        }
         mosaics.Add(mosaic.First, settings);
     }
 

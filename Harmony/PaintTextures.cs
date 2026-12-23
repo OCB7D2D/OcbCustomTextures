@@ -174,6 +174,7 @@ public static class PaintTextures
         PaintNormalPipeline.Mode = PaintNormalPipeline.SmoothingMode.Deferred;
         PaintNormalPipeline.Filter = PaintNormalPipeline.SmoothingFilter.Gaussian;
         PaintNormalTreatment.Parse(root);
+        var numericPaintIds = new Dictionary<long, string>();
         foreach (XElement el in root.Elements())
         {
             if (el.Name == "normal-smoothing")
@@ -195,12 +196,21 @@ public static class PaintTextures
             }
             if (el.Name != "opaque") continue;
             var props = OcbCustomTextures.GetDynamicProperties(el);
+            string id = (string)el.Attribute("id");
+            bool numeric = long.TryParse(id, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out long numericId);
+            if (numeric)
+            {
+                if (numericPaintIds.TryGetValue(numericId, out string previousId) &&
+                    !string.Equals(previousId, id, StringComparison.Ordinal))
+                    throw new InvalidOperationException(string.Format(
+                        "Block paint ID '{0}' is assigned to multiple textures.", id));
+                numericPaintIds[numericId] = id;
+            }
             PaintNormalTreatment.ParseOpaque(el, props);
             if (PaintNormalTreatment.IsTreatmentOnly(el, props)) continue;
             var texture = new TextureConfig(el, props);
-            if (!long.TryParse(texture.ID, System.Globalization.NumberStyles.Integer,
-                System.Globalization.CultureInfo.InvariantCulture, out long _))
-                ValidatePaintMosaic(texture);
+            if (!numeric) ValidatePaintMosaic(texture);
             PaintConfigs[texture.ID] = texture;
         }
         PaintIdMappings.PrepareForLoad();

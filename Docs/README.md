@@ -1,10 +1,14 @@
 # Documentation
 
-Use these guides to install and use OCB Custom Textures or to build a content pack for it.
+Use these guides to install and use OCB Custom Textures or to build a content
+pack for it.
 
-- [Custom block-paint textures](paint-textures.md): texture requirements, `painting.xml`, shader options, and normal-map processing.
-- [Custom grass and plant textures](grass-textures.md): atlas entries, texture requirements, and a working XML example.
-- [Console commands](console-commands.md): atlas dumps, UV lookup, runtime reloads, shader controls, and the grass development helper.
+- [Custom block-paint textures](paint-textures.md): texture requirements,
+  `painting.xml`, shader options, and normal-map processing.
+- [Custom grass and plant textures](grass-textures.md): atlas entries,
+  texture requirements, and a working XML example.
+- [Console commands](console-commands.md): atlas dumps, UV lookup, runtime
+  reloads, shader controls, and the grass development helper.
 
 Sample packs:
 

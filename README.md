@@ -1,10 +1,15 @@
 # OCB Custom Textures for 7 Days to Die
 
-OCB Custom Textures is a framework mod that lets other mods add custom block-paint and grass/plant textures. The core mod provides the runtime support; content packs provide their own images and XML configuration.
+OCB Custom Textures is a framework mod that lets other mods add custom
+block-paint and grass/plant textures. The core mod provides the runtime
+support; content packs provide their own images and XML configuration.
 
 ## Install
 
-Download from [Nexus Mods](https://www.nexusmods.com/7daystodie/mods/2788) or the [GitHub releases](https://github.com/OCB7D2D/OcbCustomTextures/releases). Install this core mod together with any content pack you want to use. The source repository is intended for modders.
+Download from [Nexus Mods](https://www.nexusmods.com/7daystodie/mods/2788) or
+the [GitHub releases](https://github.com/OCB7D2D/OcbCustomTextures/releases).
+Install this core mod together with any content pack you want to use. The
+source repository is intended for modders.
 
 ## Documentation
 
@@ -18,14 +23,15 @@ Download from [Nexus Mods](https://www.nexusmods.com/7daystodie/mods/2788) or th
 - [OcbCustomTexturesPaints](https://github.com/OCB7D2D/OcbCustomTexturesPaints)
 - [OcbCustomTexturesPlants](https://github.com/OCB7D2D/OcbCustomTexturesPlants)
 
-Custom terrain textures are provided by the [OcbMicroSplat core mod](https://github.com/OCB7D2D/OcbMicroSplat).
+Custom terrain textures are provided by the [OcbMicroSplat core
+mod](https://github.com/OCB7D2D/OcbMicroSplat).
 
 [![GitHub Actions build status](https://github.com/OCB7D2D/OcbCustomTextures/actions/workflows/ci.yml/badge.svg)](https://github.com/OCB7D2D/OcbCustomTextures/actions/workflows/ci.yml)
-
 ## Changelog
 
 ### Unreleased
 
+- Let later block-paint definitions replace earlier settings for the same ID.
 - Persist paint IDs through 1023 while preserving existing worlds.
 - Keep extended paint on items and across block, selection, prefab edits.
 - Stage and recover prefab saves; protect unsaved edits during bulk operations.
