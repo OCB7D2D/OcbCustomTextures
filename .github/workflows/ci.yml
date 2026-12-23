@@ -8,10 +8,16 @@ on:
       - main
     tags:
       - "[0-9]+.[0-9]+.[0-9]+"
+  release:
+    types: [published]
+
+env:
+  GAME_VERSION: 'V3.4'
 
 jobs:
 
   compile:
+    if: github.event_name == 'push'
     runs-on: windows-latest
     name: Windows MSVC build
 
@@ -21,10 +27,28 @@ jobs:
     - name: Call 7D2D compiler action
       uses: OCB7D2D/OcbModCompiler@master
       with:
-        v7d2d: 'V3.4'
+        v7d2d: ${{ env.GAME_VERSION }}
         compiler: msbuild
         name: "OcbCustomTextures"
         version: "${{ github.ref_name }}"
         token: "${{ secrets.GITHUB_TOKEN }}"
         OCBTOKEN: "${{ secrets.OCBTOKEN }}"
         release: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
+
+  nexus-release:
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: nexus-release
+      cancel-in-progress: false
+    steps:
+    - name: Publish to Nexus Mods
+      uses: OCB7D2D/OcbNexusRelease7D2D@master
+      with:
+        game_version: ${{ env.GAME_VERSION }}
+        github_token: ${{ secrets.GITHUB_TOKEN }}
+        api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+        mod_id: '4548370369252'
+        file_id: '2458057'
