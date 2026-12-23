@@ -27,8 +27,6 @@ xcopy *.md build\%NAME%\
 if errorlevel 1 exit /B %ERRORLEVEL%
 xcopy *.dll build\%NAME%\
 if errorlevel 1 exit /B %ERRORLEVEL%
-xcopy Config build\%NAME%\Config\ /S
-if errorlevel 1 exit /B %ERRORLEVEL%
 xcopy Resources build\%NAME%\Resources\ /S
 if errorlevel 1 exit /B %ERRORLEVEL%
 if exist UIAtlases\ xcopy UIAtlases build\%NAME%\UIAtlases\ /S
