@@ -29,7 +29,7 @@ mod](https://github.com/OCB7D2D/OcbMicroSplat).
 [![GitHub Actions build status](https://github.com/OCB7D2D/OcbCustomTextures/actions/workflows/ci.yml/badge.svg)](https://github.com/OCB7D2D/OcbCustomTextures/actions/workflows/ci.yml)
 ## Changelog
 
-### Unreleased
+### Version 1.0.0
 
 - Let later block-paint definitions replace earlier settings for the same ID.
 - Persist paint IDs through 1023 while preserving existing worlds.
