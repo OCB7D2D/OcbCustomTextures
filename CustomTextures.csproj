@@ -16,6 +16,8 @@
     <EnableDefaultItems>false</EnableDefaultItems>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <DisableImplicitFrameworkDefines>true</DisableImplicitFrameworkDefines>
     <DisableImplicitConfigurationDefines>true</DisableImplicitConfigurationDefines>
@@ -64,6 +66,9 @@
     <None Include="Unity\CustomTextures\Assets\Shader\OpaqueNormalToBC5.compute.meta" />
     <None Include="Unity\CustomTextures\Assets\Shader\OpaqueTextureArray.shader" />
     <None Include="Unity\CustomTextures\Assets\Shader\OpaqueTextureArray.shader.meta" />
+  </ItemGroup>
+  <ItemGroup>
+    <SourceRoot Include="$(MSBuildThisFileDirectory)" />
   </ItemGroup>
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
 
