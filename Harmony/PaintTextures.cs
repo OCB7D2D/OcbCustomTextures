@@ -805,13 +805,13 @@ public static class PaintTextures
                 Log.Out("[OcbCustomTextures] Added {0} ({2} VRAM) custom paints ({1} total, {3} VRAM)",
                     addedPaints, totalPaints, toReadableSize(totalAddedBytes), toReadableSize(totalBytes));
                 #if DEBUG
-                Log.Out("[OcbCustomTextures]   albedo {0}/{1} (format: {2})",
+                Log.Out("[OcbCustomTextures] albedo {0}/{1} (format: {2})",
                     toReadableSize(albedoAddedBytes), toReadableSize(albedoBytes),
                     albedoBanks[0].format);
-                Log.Out("[OcbCustomTextures]   normal {0}/{1} (format: {2})",
+                Log.Out("[OcbCustomTextures] normal {0}/{1} (format: {2})",
                     toReadableSize(normalAddedBytes), toReadableSize(normalBytes),
                     normalBanks[0].format);
-                Log.Out("[OcbCustomTextures]   MOER {0}/{1} (format: {2})",
+                Log.Out("[OcbCustomTextures] MOER {0}/{1} (format: {2})",
                     toReadableSize(moerAddedBytes), toReadableSize(moerBytes),
                     specularBanks[0].format);
                 #endif

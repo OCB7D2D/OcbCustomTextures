@@ -241,7 +241,7 @@ internal static class CustomTexturesReload
                 if (args.Count == 3) ReloadSources(id, false);
                 else if (args.Count == 4 && args[3] == "unload") ReloadSources(id, true);
                 else if (args.Count == 5) LoadPng(id, args[3], args[4]);
-                else Log.Warning("Usage: ct load texture <id> [unload|<albedo|normal|specular> <png>]");
+                else Log.Warning("[OcbCustomTextures] Usage: ct load texture <id> [unload|<albedo|normal|specular> <png>]");
             }
             catch (Exception ex) when (IsExpectedError(ex))
             {
@@ -249,7 +249,7 @@ internal static class CustomTexturesReload
             }
             return;
         }
-        Log.Warning("Usage: ct load shader [bundle?asset] | ct load texture <id> [unload|<albedo|normal|specular> <png>]");
+        Log.Warning("[OcbCustomTextures] Usage: ct load shader [bundle?asset] | ct load texture <id> [unload|<albedo|normal|specular> <png>]");
     }
 
     /// <summary>Reloads the paint shader and optionally selects a bundle asset.</summary>

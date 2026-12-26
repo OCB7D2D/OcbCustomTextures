@@ -525,12 +525,12 @@ internal static class PaintShader
                 break;
             case "load":
                 if (string.IsNullOrWhiteSpace(argument))
-                    Log.Warning("Usage: ct shader load <bundle?asset>");
+                    Log.Warning("[OcbCustomTextures] Usage: ct shader load <bundle?asset>");
                 else
                     CustomTexturesReload.ExecuteShader(argument);
                 break;
             default:
-                Log.Warning("Usage: ct shader [status|on|off|toggle|reload|load <bundle?asset>]");
+                Log.Warning("[OcbCustomTextures] Usage: ct shader [status|on|off|toggle|reload|load <bundle?asset>]");
                 break;
         }
     }
