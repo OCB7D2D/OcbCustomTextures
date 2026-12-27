@@ -35,6 +35,7 @@ mod](https://github.com/OCB7D2D/OcbMicroSplat).
 - Smooth whole paint mosaics when any of their normal sources is BC3
 - Keep the custom paints of prefabs when loading them in another world
 - Stop re-uploading game textures while loading at reduced texture quality
+- Dump textures much faster in the background, optionally a single channel or ID
 - Prefix log messages with the mod name
 - Replace the `deferred` and `immediate` smoothing settings with `gpu` and `cpu`
 - For modders: keep `ct grasshelper` running when an image cannot be decoded

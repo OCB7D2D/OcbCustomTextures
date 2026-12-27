@@ -7,19 +7,31 @@ below use the shorter `ct` alias.
 ## Dump a texture atlas
 
 ```text
-ct dump <mesh>
+ct dump <mesh> [id] [albedo|normal|specular]
 ct dump stop
 ```
 
 Supported mesh names are `opaque`, `terrain`, `grass`, `models`, `transparent`,
 `water`, and `decals`. A dump writes PNGs under `export/<mesh>` in the game
 directory; block-paint output includes albedo, normal, and Specular/MOER
-slices, with albedo files using the `.albedo.png` suffix. Dumps run
-incrementally and can cause brief frame drops. Only one dump can run at a time.
-Use `ct dump stop` to cancel it; files already written remain. A dump also
-stops if its atlas changes, for example during texture reload; wait for the
-reload to finish and run it again. Progress and
-completion are reported in the log.
+slices, with albedo files using the `.albedo.png` suffix.
+
+Add `albedo`, `normal`, or `specular` to dump only that channel (`diffuse` and
+`moer` are accepted as aliases). For `opaque`, add a numeric texture ID from
+`ct uvs opaque` to dump only the tiles of that mosaic:
+
+```text
+ct dump opaque normal
+ct dump opaque 811
+ct dump opaque 811 normal
+```
+
+Dumps run in the background: textures are read back from the GPU without
+stalling the game, and PNG files are encoded and written on worker threads.
+Only one dump can run at a time. Use `ct dump stop` to cancel it; files already
+written remain. A dump also stops if its atlas changes, for example during
+texture reload; wait for the reload to finish and run it again. Progress is
+reported in the log every two seconds, followed by a message on completion.
 
 ## Inspect UV mappings
 

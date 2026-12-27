@@ -22,7 +22,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
 
     public override string getDescription() => "Custom Textures";
 
-    public override string getHelp() => "Custom Textures\n  ct dump <mesh|stop>\n  ct shader [status|on|off|toggle|reload|load <bundle?asset>]\n  ct load shader [bundle?asset]\n  ct load texture <id> [unload|<albedo|normal|specular> <png>]\n";
+    public override string getHelp() => "Custom Textures\n  ct dump <mesh> [id] [albedo|normal|specular]\n  ct dump stop\n  ct shader [status|on|off|toggle|reload|load <bundle?asset>]\n  ct load shader [bundle?asset]\n  ct load texture <id> [unload|<albedo|normal|specular> <png>]\n";
 
     // ####################################################################
     // ####################################################################
@@ -62,6 +62,9 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
 
     // ####################################################################
     // ####################################################################
+
+    // Seconds between progress messages
+    public const float ProgressInterval = 2;
 
     static bool DumpRunning;
     static bool CancelDump;
@@ -108,30 +111,10 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         return true;
     }
 
-    static long CountPaintImages(TextureAtlas atlas, Texture2DArray[][] banks)
+    public static IEnumerator RunDump(MeshDescription mesh, string name, GameManager owner,
+        int id, string channel)
     {
-        long total = 0;
-        if (atlas is TextureAtlasTerrain terrain)
-        {
-            if (terrain.diffuse == null || terrain.normal == null || terrain.specular == null)
-                throw new InvalidOperationException("Terrain texture lists are unavailable.");
-            foreach (Texture2D texture in terrain.diffuse) if (HasTerrainTexture(texture)) total++;
-            foreach (Texture2D texture in terrain.normal) if (HasTerrainTexture(texture)) total++;
-            foreach (Texture2D texture in terrain.specular) if (HasTerrainTexture(texture)) total++;
-        }
-        Texture[] textures = { atlas.diffuseTexture, atlas.normalTexture, atlas.specularTexture };
-        for (int channel = 0; channel < textures.Length; channel++)
-        {
-            if (textures[channel] is Texture2DArray)
-                foreach (Texture2DArray bank in banks[channel])
-                    total += (long)bank.depth * (channel == 2 ? 4 : 1);
-            else if (textures[channel] is Texture2D) total++;
-        }
-        return total;
-    }
-
-    static IEnumerator RunDump(MeshDescription mesh, string name, GameManager owner)
-    {
+        OcbTextureUtils.FullTextureQuality quality = null;
         TextureAtlas atlas = mesh.textureAtlas;
         Texture albedo = atlas.diffuseTexture;
         Texture normal = atlas.normalTexture;
@@ -140,14 +123,16 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         Texture2D[] terrainAlbedo = terrain?.diffuse;
         Texture2D[] terrainNormal = terrain?.normal;
         Texture2D[] terrainSpecular = terrain?.specular;
-        IEnumerator dump = null;
-        long count = 0;
+        TextureDumpPipeline dump = null;
+        float nextReport = 0;
         try
         {
             bool paint = name == "opaque";
+            string label = paint ? "block paint" : name;
             Texture2DArray[][] banks;
             int bankSize;
-            long total;
+            long total = 0;
+            bool limited = false;
             try
             {
                 banks = paint ? new[] {
@@ -155,7 +140,13 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                 } : null;
                 bankSize = paint && PaintTextures.Ready && PaintTextures.BankSize > 0
                     ? PaintTextures.BankSize : 0;
-                total = paint ? CountPaintImages(atlas, banks) : 0;
+                var items = CreateDumpItems(mesh, name, banks, bankSize, id, channel);
+                foreach (TextureDumpItem item in items)
+                {
+                    total += item.Outputs.Length;
+                    if (OcbTextureUtils.MipLimit(item.Source) > 0) limited = true;
+                }
+                dump = new TextureDumpPipeline(items);
             }
             catch (InvalidOperationException ex)
             {
@@ -163,17 +154,18 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                 yield break;
             }
             if (paint) Log.Out("[OcbCustomTextures] block paint dump: exporting {0} images", total);
-            dump = DumpMeshAtlas(mesh, name, banks, bankSize);
+            // Changing the limit reuploads all textures, so only if one misses mips
+            if (quality == null && limited) quality = new OcbTextureUtils.FullTextureQuality();
             while (!CancelDump)
             {
                 if (!ReferenceEquals(DumpOwner, owner) || owner != GameManager.Instance)
                 {
-                    Log.Warning("[OcbCustomTextures] Game manager changed; {0} dump stopped after {1} images", name, count);
+                    Log.Warning("[OcbCustomTextures] Game manager changed; {0} dump stopped after {1} images", name, dump.Written);
                     yield break;
                 }
                 if (DumpInvalidated)
                 {
-                    Log.Warning("[OcbCustomTextures] {0} atlas changed; dump stopped after {1} images. Files already written remain.", name, count);
+                    Log.Warning("[OcbCustomTextures] {0} atlas changed; dump stopped after {1} images. Files already written remain.", name, dump.Written);
                     yield break;
                 }
                 bool banksChanged;
@@ -187,7 +179,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                 }
                 catch (InvalidOperationException ex)
                 {
-                    Log.Warning("[OcbCustomTextures] {0} banks changed; dump stopped after {1} images: {2}", name, count, ex.Message);
+                    Log.Warning("[OcbCustomTextures] {0} banks changed; dump stopped after {1} images: {2}", name, dump.Written, ex.Message);
                     yield break;
                 }
                 if (banksChanged || !ReferenceEquals(GetMesh(name), mesh) || !ReferenceEquals(mesh.textureAtlas, atlas) ||
@@ -198,47 +190,46 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                         !ReferenceEquals(terrainNormal, terrain.normal) ||
                         !ReferenceEquals(terrainSpecular, terrain.specular))))
                 {
-                    Log.Warning("[OcbCustomTextures] {0} atlas changed; dump stopped after {1} images", name, count);
+                    Log.Warning("[OcbCustomTextures] {0} atlas changed; dump stopped after {1} images", name, dump.Written);
                     yield break;
                 }
-                bool more;
-                try { more = dump.MoveNext(); }
+                // Read this first, so a late failure cannot pass as completion
+                bool finished = dump.Finished;
+                if (dump.Error != null)
+                {
+                    Log.Error("[OcbCustomTextures] {0} dump failed after {1} images: {2}", name, dump.Written, dump.Error);
+                    yield break;
+                }
+                if (finished)
+                {
+                    Log.Out("[OcbCustomTextures] {0} dump complete: {1}/{2} images written (100%)", label, dump.Written, total);
+                    yield break;
+                }
+                try { dump.Update(); }
                 catch (Exception ex)
                 {
-                    Log.Error("[OcbCustomTextures] {0} dump failed after {1} images: {2}", name, count, ex);
+                    Log.Error("[OcbCustomTextures] {0} dump failed after {1} images: {2}", name, dump.Written, ex);
                     yield break;
                 }
-                if (!more)
+                if (Time.realtimeSinceStartup >= nextReport)
                 {
-                    if (paint && count != total)
-                        Log.Warning("[OcbCustomTextures] block paint dump finished with {0} images written; expected {1}", count, total);
-                    else if (paint)
-                        Log.Out("[OcbCustomTextures] block paint dump complete: {0}/{1} images written (100%)", count, total);
-                    else
-                        Log.Out("[OcbCustomTextures] {0} dump complete: {1} images", name, count);
-                    yield break;
-                }
-                count++;
-                if (paint && count > total)
-                {
-                    Log.Warning("[OcbCustomTextures] block paint dump exceeded its expected {0} images; stopped after {1} images", total, count);
-                    yield break;
-                }
-                if (count % 100 == 0)
-                {
-                    if (paint)
-                        Log.Out("[OcbCustomTextures] block paint dump: {0}/{1} images written ({2}%)",
-                            count, total, (long)(100.0 * count / total));
-                    else
-                        Log.Out("[OcbCustomTextures] {0} dump: {1} images written", name, count);
+                    // The first pass only starts the clock
+                    if (nextReport > 0)
+                        Log.Out("[OcbCustomTextures] {0} dump: {1}/{2} images written ({3}%)",
+                            label, dump.Written, total, 100 * dump.Written / Math.Max(1, total));
+                    nextReport = Time.realtimeSinceStartup + ProgressInterval;
                 }
                 yield return null;
             }
-            Log.Out("[OcbCustomTextures] {0} dump stopped after {1} images", name, count);
+            // Let the workers finish the files they are currently writing
+            dump.Stop();
+            while (!dump.Idle) yield return null;
+            Log.Out("[OcbCustomTextures] {0} dump stopped after {1} images", name, dump.Written);
         }
         finally
         {
-            (dump as IDisposable)?.Dispose();
+            dump?.Stop();
+            quality?.Dispose();
             if (ReferenceEquals(DumpOwner, owner))
             {
                 DumpRunning = false;
@@ -250,192 +241,125 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         }
     }
 
-    static IEnumerator DumpMeshAtlas(MeshDescription mesh, string name, Texture2DArray[][] paintBanks, int bankSize)
+    // Collect all textures to dump; `id` limits block paints to one mosaic
+    public static List<TextureDumpItem> CreateDumpItems(MeshDescription mesh, string name,
+        Texture2DArray[][] paintBanks, int bankSize, int id, string channel)
     {
-
         var path = "export/" + name;
-
+        var items = new List<TextureDumpItem>();
         TextureAtlas atlas = mesh.textureAtlas;
+
+        int first = 0, last = int.MaxValue;
+        if (id >= 0)
+        {
+            var uvs = atlas.uvMapping;
+            if (id >= uvs.Length || string.IsNullOrEmpty(uvs[id].textureName))
+                throw new InvalidOperationException("Unknown texture ID " + id + ", see ct uvs " + name);
+            first = uvs[id].index;
+            last = first + Math.Max(1, uvs[id].blockW) * Math.Max(1, uvs[id].blockH) - 1;
+        }
 
         System.IO.Directory.CreateDirectory(path);
 
+        void Add(Texture source, int slice, bool linear, params TextureDumpOutput[] outputs)
+            => items.Add(new TextureDumpItem { Source = source, Slice = slice, Linear = linear, Outputs = outputs });
+        TextureDumpOutput Output(string file, Func<Color[], Color[]> converter = null)
+            => new TextureDumpOutput(path + "/" + file, converter);
+        bool Wanted(string value) => channel == null || channel == value;
+
         if (atlas is TextureAtlasTerrain terrain)
         {
-            for (int i = 0; i < terrain.diffuse.Length; i++)
+            if (terrain.diffuse == null || terrain.normal == null || terrain.specular == null)
+                throw new InvalidOperationException("Terrain texture lists are unavailable.");
+            void AddTerrain(Texture2D[] textures, string kind, bool linear, Func<Color[], Color[]> converter)
             {
-                if (!HasTerrainTexture(terrain.diffuse[i])) continue;
-                DumpTexure(string.Format("{0}/terrain.{1}.albedo.png", path, i),
-                    terrain.diffuse[i], false);
-                yield return null;
+                if (!Wanted(kind)) return;
+                for (int i = 0; i < textures.Length; i++)
+                    if (HasTerrainTexture(textures[i]))
+                        Add(textures[i], 0, linear, Output("terrain." + i + "." + kind + ".png", converter));
             }
-            for (int i = 0; i < terrain.normal.Length; i++)
-            {
-                if (!HasTerrainTexture(terrain.normal[i])) continue;
-                DumpTexure(string.Format("{0}/terrain.{1}.normal.png", path, i),
-                    terrain.normal[i], true, UnpackNormalPixels);
-                yield return null;
-            }
-            for (int i = 0; i < terrain.specular.Length; i++)
-            {
-                if (!HasTerrainTexture(terrain.specular[i])) continue;
-                DumpTexure(string.Format("{0}/terrain.{1}.specular.png", path, i),
-                    terrain.specular[i], true);
-                yield return null;
-            }
+            AddTerrain(terrain.diffuse, "albedo", false, null);
+            AddTerrain(terrain.normal, "normal", true, UnpackNormalPixels);
+            AddTerrain(terrain.specular, "specular", true, null);
         }
 
-        if (atlas.diffuseTexture is Texture2DArray albedo)
+        // Visit every wanted slice of a texture array channel
+        void AddSlices(int index, Texture2DArray array, Action<Texture2DArray, int, int> add)
         {
-            Texture2DArray[] banks = paintBanks == null ? new[] { albedo } : paintBanks[0];
+            Texture2DArray[] banks = paintBanks == null ? new[] { array } : paintBanks[index];
             for (int b = 0; b < banks.Length; b++)
                 for (int i = 0; i < banks[b].depth; i++)
                 {
-                    int globalSlice = bankSize > 0 ? b * bankSize + i : i;
-                    DumpTexure(string.Format("{0}/array.{1}.albedo.png", path, globalSlice),
-                        banks[b], i, false);
-                    yield return null;
+                    int slice = bankSize > 0 ? b * bankSize + i : i;
+                    if (slice >= first && slice <= last) add(banks[b], i, slice);
                 }
+        }
+
+        if (!Wanted("albedo")) { }
+        else if (atlas.diffuseTexture is Texture2DArray albedo)
+        {
+            AddSlices(0, albedo, (bank, i, slice) =>
+                Add(bank, i, false, Output("array." + slice + ".albedo.png")));
         }
         else if (atlas.diffuseTexture is Texture2D tex2d)
         {
-            DumpTexure(string.Format("{0}/atlas.albedo.png", path), tex2d, false);
-            yield return null;
+            Add(tex2d, 0, false, Output("atlas.albedo.png"));
         }
         else if (atlas.diffuseTexture != null)
         {
             Log.Warning("[OcbCustomTextures] Albedo texture atlas has unknown type");
         }
 
-        if (atlas.normalTexture is Texture2DArray norm)
+        if (!Wanted("normal")) { }
+        else if (atlas.normalTexture is Texture2DArray norm)
         {
-            Texture2DArray[] banks = paintBanks == null ? new[] { norm } : paintBanks[1];
-            for (int b = 0; b < banks.Length; b++)
-                for (int i = 0; i < banks[b].depth; i++)
+            PaintNormalRanges ranges = name == "opaque" ? PaintNormalRanges.Get(norm) : null;
+            AddSlices(1, norm, (bank, i, slice) =>
+            {
+                Func<Color[], Color[]> unpack = null;
+                if (name == "opaque")
                 {
-                    int globalSlice = bankSize > 0 ? b * bankSize + i : i;
-                    var dst = string.Format("{0}/array.{1}.normal.png", path, globalSlice);
-                    if (name == "opaque")
-                    {
-                        PaintNormalRanges ranges = PaintNormalRanges.Get(norm);
-                        Vector4 range = ranges != null ? ranges.Get(globalSlice) : PaintNormalRanges.Identity;
-                        Func<Color[], Color[]> unpack = banks[b].format == TextureFormat.BC5
-                            ? new Func<Color[], Color[]>(pixels => UnpackNormalPixelsRG(pixels, range)) : UnpackNormalPixels;
-                        DumpTexure(dst, banks[b], i, true, unpack);
-                    }
-                    else DumpTexure(dst, banks[b], i, true);
-                    yield return null;
+                    Vector4 range = ranges != null ? ranges.Get(slice) : PaintNormalRanges.Identity;
+                    unpack = bank.format == TextureFormat.BC5
+                        ? new Func<Color[], Color[]>(pixels => UnpackNormalPixelsRG(pixels, range))
+                        : UnpackNormalPixels;
                 }
+                Add(bank, i, true, Output("array." + slice + ".normal.png", unpack));
+            });
         }
         else if (atlas.normalTexture is Texture2D tex2d)
         {
-            DumpTexure(string.Format("{0}/atlas.normal.png", path),
-                tex2d, true, UnpackNormalPixels);
-            yield return null;
+            Add(tex2d, 0, true, Output("atlas.normal.png", UnpackNormalPixels));
         }
         else if (atlas.normalTexture != null)
         {
             Log.Warning("[OcbCustomTextures] Normal texture atlas has unknown type");
         }
 
-        if (atlas.specularTexture is Texture2DArray spec)
+        if (!Wanted("specular")) { }
+        else if (atlas.specularTexture is Texture2DArray spec)
         {
-            Texture2DArray[] banks = paintBanks == null ? new[] { spec } : paintBanks[2];
-            for (int b = 0; b < banks.Length; b++)
-            for (int i = 0; i < banks[b].depth; i++)
+            AddSlices(2, spec, (bank, i, slice) =>
             {
-                int globalSlice = bankSize > 0 ? b * bankSize + i : i;
-                if (name == "opaque")
-                {
-                    DumpTexure(string.Format("{0}/array.{1}.metallic.png",
-                        path, globalSlice), banks[b], i, true, ExtractRedChannel);
-                    yield return null;
-                    DumpTexure(string.Format("{0}/array.{1}.occlusion.png",
-                        path, globalSlice), banks[b], i, true, ExtractGreenChannel);
-                    yield return null;
-                    DumpTexure(string.Format("{0}/array.{1}.emission.png",
-                        path, globalSlice), banks[b], i, true, ExtractBlueChannel);
-                    yield return null;
-                    DumpTexure(string.Format("{0}/array.{1}.roughness.png",
-                        path, globalSlice), banks[b], i, true, ExtractAlphaChannel);
-                    yield return null;
-                }
-                else
-                {
-                    DumpTexure(string.Format("{0}/array.{1}.specular.png",
-                        path, globalSlice), banks[b], i, true);
-                    yield return null;
-                }
-            }
+                string file = "array." + slice;
+                if (name == "opaque") Add(bank, i, true,
+                    Output(file + ".metallic.png", ExtractRedChannel),
+                    Output(file + ".occlusion.png", ExtractGreenChannel),
+                    Output(file + ".emission.png", ExtractBlueChannel),
+                    Output(file + ".roughness.png", ExtractAlphaChannel));
+                else Add(bank, i, true, Output(file + ".specular.png"));
+            });
         }
         else if (atlas.specularTexture is Texture2D tex2d)
         {
-            DumpTexure(string.Format("{0}/atlas.specular.png", path),
-                tex2d, true);
-            yield return null;
+            Add(tex2d, 0, true, Output("atlas.specular.png"));
         }
         else if (atlas.specularTexture != null)
         {
             Log.Warning("[OcbCustomTextures] Specular texture atlas has unknown type");
         }
-        /*
-        if (atlas.occlusionTexture is Texture2DArray occl)
-        {
-            for (int i = 0; i < occl.depth; i++)
-            {
-                DumpSpecular(occl, i, string.Format(
-                    "{0}/array.{1}.occlusion.png", path, i));
-            }
-        }
-        else if (atlas.occlusionTexture is Texture2D tex2d)
-        {
-            DumpSpecular(tex2d, string.Format(
-                "{0}/atlas.occlusion.png", path));
-        }
-        else if (atlas.occlusionTexture != null)
-        {
-            Log.Warning("atlas.occlusionTexture has unknown type");
-        }
 
-        if (atlas.emissionTexture is Texture2DArray emis)
-        {
-            for (int i = 0; i < emis.depth; i++)
-            {
-                DumpSpecular(emis, i, string.Format(
-                    "{0}/array.{1}.emission.png", path, i));
-            }
-        }
-        else if (atlas.emissionTexture is Texture2D tex2d)
-        {
-            DumpSpecular(tex2d, string.Format(
-                "{0}/atlas.emission.png", path));
-        }
-        else if (atlas.emissionTexture != null)
-        {
-            Log.Warning("atlas.emissionTexture has unknown type");
-        }
-
-        if (mesh.TexDiffuse != atlas.diffuseTexture)
-        {
-            Log.Warning("Albedo texture from mesh and atlas differs");
-        }
-        if (mesh.TexNormal != atlas.normalTexture)
-        {
-            Log.Warning("Normal texture from mesh and atlas differs");
-        }
-        if (mesh.TexSpecular != atlas.specularTexture)
-        {
-            Log.Warning("Specular texture from mesh and atlas differs");
-        }
-        if (mesh.TexEmission != atlas.emissionTexture)
-        {
-            Log.Warning("Emission texture differs from atlas differs");
-        }
-        if (mesh.TexOcclusion != atlas.occlusionTexture)
-        {
-            Log.Warning("Occlusion texture differs from atlas differs");
-        }
-        */
-
+        return items;
     }
 
     // ####################################################################
@@ -443,6 +367,67 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
 
     public static Coroutine GrassHelperRunner = null;
     public static GameManager GrassHelperOwner = null;
+
+    public static void ExecuteDump(List<string> _params)
+    {
+        if (DumpRunning && (DumpOwner == null || DumpOwner != GameManager.Instance))
+        {
+            DumpRunning = false;
+            CancelDump = false;
+            DumpInvalidated = false;
+            DumpName = null;
+            DumpOwner = null;
+        }
+        string name = _params[1];
+        if (name == "stop" && _params.Count == 2)
+        {
+            if (DumpRunning) CancelDump = true;
+            else Log.Warning("[OcbCustomTextures] No texture dump is running");
+            return;
+        }
+        if (DumpRunning)
+        {
+            Log.Warning("[OcbCustomTextures] A texture dump is already running; use ct dump stop to cancel it");
+            return;
+        }
+        int id = -1;
+        string channel = null;
+        for (int i = 2; i < _params.Count; i++)
+        {
+            string value = _params[i] == "diffuse" ? "albedo" : _params[i] == "moer" ? "specular" : _params[i];
+            if (id < 0 && name == "opaque" && int.TryParse(value,
+                System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out int number)) id = number;
+            else if (channel == null && (value == "albedo" || value == "normal" || value == "specular")) channel = value;
+            else
+            {
+                Log.Warning("[OcbCustomTextures] Use ct dump <mesh> [albedo|normal|specular], a texture ID only with opaque");
+                return;
+            }
+        }
+        MeshDescription mesh = GetMesh(name);
+        if (mesh == null) return;
+        if (GameManager.Instance == null)
+        {
+            Log.Warning("[OcbCustomTextures] Cannot dump textures without a game manager");
+            return;
+        }
+        DumpOwner = GameManager.Instance;
+        DumpName = name;
+        DumpInvalidated = false;
+        DumpRunning = true;
+        Log.Out("[OcbCustomTextures] Starting {0} dump in export/{0}; use ct dump stop to cancel", name);
+        try { DumpOwner.StartCoroutine(RunDump(mesh, name, DumpOwner, id, channel)); }
+        catch
+        {
+            DumpRunning = false;
+            CancelDump = false;
+            DumpInvalidated = false;
+            DumpName = null;
+            DumpOwner = null;
+            throw;
+        }
+    }
 
     public override void Execute(List<string> _params, CommandSenderInfo _senderInfo)
     {
@@ -458,6 +443,10 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
             // GrassTextures.PostProcessGrass();
 
         }
+        else if (_params.Count >= 2 && _params.Count <= 4 && _params[0] == "dump")
+        {
+            ExecuteDump(_params);
+        }
         else if (_params.Count == 1 && _params[0] == "shader")
         {
             PaintShader.ExecuteCommand("status");
@@ -468,49 +457,6 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
             {
                 case "shader":
                     PaintShader.ExecuteCommand(_params[1]);
-                    break;
-                case "dump":
-                    if (DumpRunning && (DumpOwner == null || DumpOwner != GameManager.Instance))
-                    {
-                        DumpRunning = false;
-                        CancelDump = false;
-                        DumpInvalidated = false;
-                        DumpName = null;
-                        DumpOwner = null;
-                    }
-                    if (_params[1] == "stop")
-                    {
-                        if (DumpRunning) CancelDump = true;
-                        else Log.Warning("[OcbCustomTextures] No texture dump is running");
-                        break;
-                    }
-                    if (DumpRunning)
-                    {
-                        Log.Warning("[OcbCustomTextures] A texture dump is already running; use ct dump stop to cancel it");
-                        break;
-                    }
-                    MeshDescription dumpMesh = GetMesh(_params[1]);
-                    if (dumpMesh == null) break;
-                    if (GameManager.Instance == null)
-                    {
-                        Log.Warning("[OcbCustomTextures] Cannot dump textures without a game manager");
-                        break;
-                    }
-                    DumpOwner = GameManager.Instance;
-                    DumpName = _params[1];
-                    DumpInvalidated = false;
-                    DumpRunning = true;
-                    Log.Out("[OcbCustomTextures] Starting {0} dump in export/{0}; use ct dump stop to cancel", _params[1]);
-                    try { DumpOwner.StartCoroutine(RunDump(dumpMesh, _params[1], DumpOwner)); }
-                    catch
-                    {
-                        DumpRunning = false;
-                        CancelDump = false;
-                        DumpInvalidated = false;
-                        DumpName = null;
-                        DumpOwner = null;
-                        throw;
-                    }
                     break;
                 case "uvs":
                     MeshDescription uvMesh = GetMesh(_params[1]);
