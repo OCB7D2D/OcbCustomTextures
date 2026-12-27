@@ -39,6 +39,10 @@ mod](https://github.com/OCB7D2D/OcbMicroSplat).
 - Stop re-uploading game textures while loading at reduced texture quality,
   unless a bundled texture needs larger mips than that quality keeps loaded
 - Dump textures much faster in the background, optionally a single channel or ID
+- Load worlds despite unusable paint textures: log the reason and show the
+  missing-paint symbol, or a default normal or specular map
+- For modders: add `<trace-textures value="true"/>` to report paint textures that
+  waste memory, loading time or quality
 - Prefix log messages with the mod name
 - Replace the `deferred` and `immediate` smoothing settings with `gpu` and `cpu`
 - For modders: keep `ct grasshelper` running when an image cannot be decoded

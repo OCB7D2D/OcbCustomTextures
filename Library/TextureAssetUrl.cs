@@ -117,6 +117,22 @@ public class TextureAssetUrl
         }
     }
 
+    // Only reads the start of the file, so large headers are not recognized
+    public static bool TryReadImageDimensions(string path, out int width, out int height)
+    {
+        width = height = 0;
+        try
+        {
+            using (FileStream file = File.OpenRead(path))
+            {
+                var data = new byte[Math.Min(file.Length, 1 << 18)];
+                return file.Read(data, 0, data.Length) == data.Length &&
+                    TryReadImageDimensions(data, out width, out height);
+            }
+        }
+        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { return false; }
+    }
+
     private static bool TryReadImageDimensions(byte[] data, out int width, out int height)
     {
         width = height = 0;

@@ -147,7 +147,7 @@ levels; it does not create new source files.
 | Channel | Recommended format | Important details |
 | --- | --- | --- |
 | Albedo | DXT1 / BC1 | Opaque RGB; no alpha channel. |
-| Normal | DXTnm / BC3 | The vanilla format stores Y in green and X in alpha. If BC5 conversion is available, other sampleable formats can be used when X is red multiplied by alpha and Y is green. |
+| Normal | BC5 | X in red and Y in green, imported as linear. Needs the BC5 conversion of this mod, see [below](#normal-conversion-and-smoothing); without it only BC3 works. The vanilla DXTnm / BC3 format (Y in green, X in alpha) always works, but stores Y less precisely at the same size. Other sampleable formats can be used when X is red multiplied by alpha and Y is green. |
 | Specular (MOER) | DXT5 / BC3 | Four channels; see the packing guide below. |
 
 Unity may choose DXT1 for a Specular image with fully opaque alpha, but the
@@ -165,6 +165,30 @@ settings](../Screens/unity-export-overrule-specular.png)
 ![AssetStudio paint albedo](../Screens/asset-studio-paint-albedo.png)
 
 ![AssetStudio paint normal](../Screens/asset-studio-paint-normal.png)
+
+### Check your textures
+
+A texture that can't be used does not stop the world from loading. The log names
+the paint, the texture and the reason, for example a wrong size or format. The
+paint then shows the missing-paint symbol for its Albedo, or a default Normal or
+Specular map. Replaced game textures keep their original instead. Only damaged
+image files still stop the world from loading.
+
+To also report textures that work, but could be better, add this while you are
+developing a pack:
+
+```xml
+<configs>
+	<append xpath="/paints">
+		<trace-textures value="true"/>
+	</append>
+</configs>
+```
+
+Each world load then logs one warning per problem and bundle, with the number of
+affected textures and some examples. It reports image files and their size,
+textures that only fit the current texture quality, Read/Write enabled, a wrong
+color space, and normal maps in a less precise format than BC5.
 
 ### Pack the Specular (MOER) map
 

@@ -435,6 +435,10 @@ internal static class CustomTexturesReload
             OcbTextureUtils.FullTextureQuality sourceMips = null;
             try
             {
+                // The sources may have been fixed since the world was loaded
+                if (!PaintSourceCheck.Run(configs, mesh.textureAtlas.diffuseTexture as Texture2DArray,
+                    mesh.textureAtlas.normalTexture as Texture2DArray, mesh.textureAtlas.specularTexture as Texture2DArray))
+                    throw new InvalidOperationException("Block paint texture ID " + id + " still has unusable sources.");
                 sourceMips = PaintTextures.LoadSourceMips(configs, false, mesh.textureAtlas.diffuseTexture,
                     mesh.textureAtlas.normalTexture, mesh.textureAtlas.specularTexture);
                 smoothing = ReloadMosaic(mesh, mosaic, configs);

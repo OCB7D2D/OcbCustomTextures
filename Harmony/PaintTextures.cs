@@ -180,6 +180,8 @@ public static class PaintTextures
         PaintConfigs.Clear();
         PaintNormalPipeline.Mode = PaintNormalPipeline.SmoothingMode.Gpu;
         PaintNormalPipeline.Filter = PaintNormalPipeline.SmoothingFilter.Gaussian;
+        PaintSourceCheck.Trace = false;
+        PaintSourceCheck.Unusable.Clear();
         PaintNormalTreatment.Parse(root);
         var numericPaintIds = new Dictionary<long, string>();
         foreach (XElement el in root.Elements())
@@ -205,6 +207,13 @@ public static class PaintTextures
                     PaintNormalPipeline.Filter = filter;
                 }
                 PaintNormalPipeline.Mode = mode;
+                continue;
+            }
+            if (el.Name == "trace-textures")
+            {
+                string value = (string)el.Attribute("value");
+                if (!bool.TryParse(value, out PaintSourceCheck.Trace))
+                    throw new InvalidOperationException("Invalid block paint trace-textures value: " + value + ". Use true or false.");
                 continue;
             }
             if (el.Name != "opaque") continue;
@@ -847,6 +856,8 @@ public static class PaintTextures
         releaseRunningPass = release;
         try
         {
+            PaintSourceCheck.Run(PaintConfigs.Values, albedo2Darr, norm2Darr, spec2Darr);
+            PaintSourceCheck.Report(PaintConfigs.Values, albedo2Darr, norm2Darr, spec2Darr);
             sourceMips = LoadSourceMips(PaintConfigs.Values, MissingPaintTexture.IsRequired,
                 albedo2Darr, norm2Darr, spec2Darr);
             albedoBanks = ApplyAlbedoTextures(albedo2Darr, cmds, temporaryTextures);
@@ -1198,8 +1209,9 @@ public static class PaintTextures
             bool installed = false;
             try
             {
-                var atlas = new Texture[ExtraBanks.Length];
+                var atlas = new Texture2DArray[ExtraBanks.Length];
                 atlas[channelIndex] = texture;
+                PaintSourceCheck.Run(PaintConfigs.Values, atlas);
                 sourceMips = LoadSourceMips(PaintConfigs.Values, MissingPaintTexture.IsRequired, atlas);
                 bool convertNormals = channelIndex == 1 && texture.format == TextureFormat.DXT5 && PaintNormalBC5.IsAvailable();
                 if (channelIndex == 1 && PaintNormalTreatment.Configured && (!convertNormals || !PaintNormalBC5.RangeAvailable))
@@ -1290,8 +1302,8 @@ public static class PaintTextures
             bool fallback = fallbacks;
             foreach (TextureConfig config in configs)
             {
-                TextureAssetUrl source = channel == 0 ? config.Albedo : channel == 1 ? config.Normal : config.Specular;
-                if (source == null) fallback = true;
+                TextureAssetUrl source = PaintSourceCheck.GetSource(config, channel);
+                if (source == null || PaintSourceCheck.IsUnusable(config, channel)) fallback = true;
                 else if (source.Path.IsBundle)
                     for (int i = 0; i < source.Assets.Length; i++)
                         Add(OcbTextureUtils.LoadTextureSource(source, i, channel == 1, out int _), atlas[channel]);
@@ -1322,8 +1334,14 @@ public static class PaintTextures
             sources[i] = new PaintNormalPipeline.Source { Texture = original, Slice = i };
         int offset = GetMipMapOffset();
         foreach (TextureConfig config in PaintConfigs.Values)
+        {
+            bool unusable = PaintSourceCheck.IsUnusable(config, 1);
+            // Overridden game paints then keep their original texture
+            if (unusable && config.tiling.index < builtinPaints) continue;
             for (int i = 0; i < config.Length; i++)
-                SetNormalSource(sources, owned, original, config.tiling.index + i, config.Normal, i, offset);
+                SetNormalSource(sources, owned, original, config.tiling.index + i,
+                    unusable ? null : config.Normal, i, offset);
+        }
         if (MissingPaintTexture.IsRequired)
             SetNormalSource(sources, owned, original, builtinPaints + PaintsAdded - 1, null, 0, offset);
         timer.Stop();
@@ -1391,9 +1409,19 @@ public static class PaintTextures
                 array.Apply(false, true);
             }
             foreach (TextureConfig cfg in PaintConfigs.Values)
+            {
+                bool unusable = PaintSourceCheck.IsUnusable(cfg, albedo ? 0 : linear ? 1 : 2);
+                // Overridden game paints then keep their original texture
+                if (unusable && cfg.tiling.index < builtinPaints) continue;
                 for (int i = 0; i < cfg.Length; i++)
-                    PatchTextures(cmds, banks, temporaryTextures, lookup(cfg),
+                {
+                    int slice = cfg.tiling.index + i;
+                    if (unusable && albedo)
+                        PatchMissingAlbedo(cmds, banks[slice / BankSize], slice % BankSize, temporaryTextures);
+                    else PatchTextures(cmds, banks, temporaryTextures, unusable ? null : lookup(cfg),
                         cfg.tiling, i, fallback, linear, linear);
+                }
+            }
             if (MissingPaintTexture.IsRequired)
             {
                 int slice = builtinPaints + PaintsAdded - 1;

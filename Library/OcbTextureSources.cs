@@ -82,61 +82,59 @@ public static partial class OcbTextureUtils
         // Experimental feature to create uniform textures
         else if (Regex.Match(asset, re_rgba).Success)
         {
-            var parts = asset.Split(new char[] { ':' });
-            if (parts.Length >= 5 && parts.Length <= 6)
+            string problem = ParseOnDemandTexture(asset, out int width, out int height, out Color color, out bool rgba);
+            if (problem != null)
             {
-                const int MaxOnDemandPixels = 16 * 1024 * 1024;
-                if (!int.TryParse(parts[0], out int width) || !int.TryParse(parts[1], out int height) ||
-                    width < 1 || height < 1 || width > SystemInfo.maxTextureSize || height > SystemInfo.maxTextureSize ||
-                    (long)width * height > MaxOnDemandPixels)
-                {
-                    Log.Error("[OcbCustomTextures] Invalid on-demand texture dimensions: {0}", asset);
-                    return null;
-                }
-                bool rgba = parts.Length == 6;
-                float alpha = 1f;
-                if (!float.TryParse(parts[2], System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out float red) ||
-                    !float.TryParse(parts[3], System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out float green) ||
-                    !float.TryParse(parts[4], System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out float blue) ||
-                    (rgba && (!float.TryParse(parts[5], System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out alpha))) ||
-                    float.IsNaN(red) || float.IsInfinity(red) || float.IsNaN(green) ||
-                    float.IsInfinity(green) || float.IsNaN(blue) || float.IsInfinity(blue) ||
-                    (rgba && (float.IsNaN(alpha) || float.IsInfinity(alpha))))
-                {
-                    Log.Error("[OcbCustomTextures] Invalid on-demand texture color: {0}", asset);
-                    return null;
-                }
-                Color color = new Color(red, green, blue, rgba ? alpha : 1);
-                var tex = new Texture2D(width, height, rgba ?
-                    TextureFormat.RGBA32 : TextureFormat.RGB24, true, linear);
-                try
-                {
-                    var pixels = tex.GetPixels();
-                    for (int i = 0; i < pixels.Length; i += 1)
-                        pixels[i] = color;
-                    tex.SetPixels(pixels);
-                    tex.Apply(true, false);
-                    UploadSource(tex, true);
-                    return tex;
-                }
-                catch
-                {
-                    UnityEngine.Object.Destroy(tex);
-                    throw;
-                }
+                Log.Error("[OcbCustomTextures] Invalid on-demand texture {0}: {1}", asset, problem);
+                return null;
             }
-            else
+            var tex = new Texture2D(width, height, rgba ?
+                TextureFormat.RGBA32 : TextureFormat.RGB24, true, linear);
+            try
             {
-                Log.Error("[OcbCustomTextures] Invalid on-demand texture {0}", asset);
+                var pixels = tex.GetPixels();
+                for (int i = 0; i < pixels.Length; i += 1)
+                    pixels[i] = color;
+                tex.SetPixels(pixels);
+                tex.Apply(true, false);
+                UploadSource(tex, true);
+                return tex;
+            }
+            catch
+            {
+                UnityEngine.Object.Destroy(tex);
+                throw;
             }
         }
         else
         {
             Log.Error("[OcbCustomTextures] Can't load texture from disk {0}", asset);
+        }
+        return null;
+    }
+
+    /// <summary>Parses a uniform texture written as `width:height:red:green:blue[:alpha]`.</summary>
+    /// <returns>What is wrong with it, or null if it is valid.</returns>
+    public static string ParseOnDemandTexture(string asset, out int width, out int height, out Color color, out bool rgba)
+    {
+        const int MaxOnDemandPixels = 16 * 1024 * 1024;
+        width = height = 0;
+        color = Color.white;
+        string[] parts = asset.Split(':');
+        rgba = parts.Length == 6;
+        if (parts.Length < 5 || parts.Length > 6)
+            return "a color must be written as width:height:red:green:blue, optionally followed by :alpha.";
+        if (!int.TryParse(parts[0], out width) || !int.TryParse(parts[1], out height) ||
+            width < 1 || height < 1 || width > SystemInfo.maxTextureSize || height > SystemInfo.maxTextureSize ||
+            (long)width * height > MaxOnDemandPixels)
+            return "its width or height is invalid.";
+        for (int i = 2; i < parts.Length; i++)
+        {
+            if (!float.TryParse(parts[i], System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out float value) ||
+                float.IsNaN(value) || float.IsInfinity(value))
+                return "its color is invalid.";
+            color[i - 2] = value;
         }
         return null;
     }
