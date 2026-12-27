@@ -32,6 +32,7 @@ mod](https://github.com/OCB7D2D/OcbMicroSplat).
 ### Unreleased
 
 - Prefix log messages with the mod name
+- For modders: `Utils/OcbTextureUtils.cs` can be copied into other mods
 
 ### Version 1.0.0
 
