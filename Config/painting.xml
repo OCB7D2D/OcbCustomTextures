@@ -1,5 +1,5 @@
 <configs>
 	<prepend xpath="/paints">
-		<normal-smoothing value="deferred" filter="bilateral"/>
+		<normal-smoothing value="gpu" filter="bilateral"/>
 	</prepend>
 </configs>

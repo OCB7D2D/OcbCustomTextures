@@ -11,69 +11,112 @@ using UnityEngine.Rendering;
 /// </summary>
 internal static class PaintNormalRangeProcessor
 {
-    private static bool Invalid(PaintNormalSmoothing.Plan plan, CustomTexturesReload.Mosaic group, bool allowOverride = false)
+    /// <summary>Collects the ranges of a synchronous pass so that the CPU reads them back only once.</summary>
+    public sealed class GpuRanges : IDisposable
     {
-        if (!allowOverride && PaintMosaicOverrides.HasNormalOverride(group.First)) return true;
+        public readonly List<CustomTexturesReload.Mosaic> pending = new List<CustomTexturesReload.Mosaic>();
+        public readonly ComputeBuffer Bounds;
+
+        public GpuRanges(int mosaics) { Bounds = new ComputeBuffer(Math.Max(1, mosaics) * 4, 4); }
+
+        public int NextOffset => pending.Count * 4;
+
+        public void Add(CustomTexturesReload.Mosaic group) => pending.Add(group);
+
+        public void Resolve(PaintNormalSmoothing.Plan plan)
+        {
+            if (pending.Count == 0) return;
+            var values = new float[pending.Count * 4];
+            Bounds.GetData(values);
+            for (int i = 0; i < pending.Count; i++)
+                plan.Ranges.Set(pending[i].First, pending[i].Count, ToRange(values, i * 4, pending[i]));
+            pending.Clear();
+        }
+
+        public void Dispose() => Bounds.Dispose();
+    }
+
+    public static Vector4 ToRange(float[] values, int offset, CustomTexturesReload.Mosaic group)
+    {
+        float minX = values[offset], minY = values[offset + 1];
+        float maxX = values[offset + 2], maxY = values[offset + 3];
+        if (!(minX >= 0 && minX <= maxX && maxX <= 1 && minY >= 0 && minY <= maxY && maxY <= 1))
+            throw new InvalidOperationException(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "Invalid BC5 normal range for mosaic {0}: min ({1:R}, {2:R}), max ({3:R}, {4:R}).",
+                group.First, minX, minY, maxX, maxY));
+        return new Vector4(minX, minY, maxX - minX, maxY - minY);
+    }
+
+    public static bool Excluded(PaintNormalSmoothing.Plan plan, CustomTexturesReload.Mosaic group)
+    {
+        if (PaintMosaicOverrides.HasNormalOverride(group.First)) return true;
         for (int i = 0; i < group.Count; i++)
-            if (plan.Invalidated[group.First + i]) return true;
+            if (plan.Excluded[group.First + i]) return true;
         return false;
     }
 
-    /// <summary>Processes each valid mosaic, waits for GPU range reduction, and records completed work for cancellation-safe resumption.</summary>
-    internal static IEnumerator Run(PaintNormalSmoothing.Plan plan, MeshDescription mesh, bool deferred)
+    // With smoothing off, only remap where there is precision or a treatment to apply.
+    public static bool NeedsRange(PaintNormalPipeline.Source[] sources, CustomTexturesReload.Mosaic group)
+        => PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Off ||
+           PaintNormalTreatment.GetTreatment(group.First) != null ||
+           PaintNormalPipeline.HasHighPrecision(sources, group.First, group.Count);
+
+    /// <summary>Marks the slices the following range pass will write, which need no initial conversion.</summary>
+    public static bool[] GetOverwritten(MeshDescription mesh, PaintNormalPipeline.Source[] sources)
+    {
+        var overwritten = new bool[sources.Length];
+        foreach (var group in PaintNormalSmoothing.GetGroups(mesh, sources.Length))
+            if (!PaintMosaicOverrides.HasNormalOverride(group.First) && NeedsRange(sources, group))
+                for (int i = 0; i < group.Count; i++) overwritten[group.First + i] = true;
+        return overwritten;
+    }
+
+    /// <summary>Processes every mosaic that needs it, yielding only to show loading progress.</summary>
+    public static IEnumerator Run(PaintNormalSmoothing.Plan plan, MeshDescription mesh,
+        PaintNormalSmoothing.LoadingProgress progress = null)
     {
         var timer = Stopwatch.StartNew();
         int completed = 0, skipped = 0;
-        if (deferred)
-        {
-            yield return null;
-            while (mesh != null && mesh.textureAtlas != null &&
-                (!ReferenceEquals(mesh.TexNormal, plan.Banks[0]) ||
-                 !ReferenceEquals(mesh.textureAtlas.normalTexture, plan.Banks[0])))
-                yield return null;
-        }
         List<CustomTexturesReload.Mosaic> groups = PaintNormalSmoothing.GetGroups(mesh, plan.Sources.Length);
-        long nextProgress = PaintNormalSmoothing.ProgressIntervalMilliseconds;
-        foreach (var group in groups)
+        progress?.Update(0, groups.Count, true);
+        ComputeShader converter = PaintNormalBC5.Converter;
+        bool direct = PaintNormalBlockCopy.IsAvailable(converter);
+        GpuRanges gpu = direct && converter.HasKernel(PaintNormalBlockCopy.GpuRangeKernel)
+            ? new GpuRanges(groups.Count) : null;
+        using (gpu)
+        using (var pool = new PaintNormalBufferPool())
         {
-            if (plan.IsCompleted(group.First, group.Count) || Invalid(plan, group)) { skipped++; continue; }
-            IEnumerator work = Encode(plan, group, deferred);
-            try
+            foreach (var group in groups)
             {
-                while (work.MoveNext()) yield return work.Current;
-            }
-            finally { (work as IDisposable)?.Dispose(); }
-            if (Invalid(plan, group)) skipped++;
-            else
-            {
-                plan.Complete(group.First, group.Count);
-                completed++;
-            }
-            if (deferred)
-            {
-                if (timer.ElapsedMilliseconds >= nextProgress)
+                if (Excluded(plan, group) || !NeedsRange(plan.Sources, group)) skipped++;
+                else
                 {
-                    Log.Out("[OcbCustomTextures] Range-remapped BC5 normals: {0}/{1} mosaics processed ({2} skipped), {3:F1} s elapsed.",
-                        completed + skipped, groups.Count, skipped, timer.Elapsed.TotalSeconds);
-                    nextProgress = timer.ElapsedMilliseconds + PaintNormalSmoothing.ProgressIntervalMilliseconds;
+                    Encode(plan, group, pool, gpu);
+                    completed++;
                 }
-                yield return null;
+                if (progress != null && progress.Update(completed + skipped, groups.Count)) yield return null;
             }
+            gpu?.Resolve(plan);
         }
-        Log.Out("[OcbCustomTextures] Range-remapped BC5 normals: {0} mosaics updated, {1} skipped in {2} ms.",
-            completed, skipped, timer.ElapsedMilliseconds);
+        if (progress != null)
+        {
+            progress.Update(groups.Count, groups.Count, true);
+            yield return null;
+        }
+        Log.Out("[OcbCustomTextures] Range-remapped BC5 normals ({0}): {1} mosaics updated, {2} skipped in {3} ms.",
+            direct ? "GPU" : "CPU readback", completed, skipped, timer.ElapsedMilliseconds);
     }
 
-    /// <summary>Completes one range-remapped mosaic synchronously for a transaction that cannot defer its texture update.</summary>
-    internal static void EncodeImmediate(PaintNormalSmoothing.Plan plan, CustomTexturesReload.Mosaic group)
+    /// <summary>Re-encodes one mosaic for a console image replacement.</summary>
+    public static void EncodeMosaic(PaintNormalSmoothing.Plan plan, CustomTexturesReload.Mosaic group)
     {
-        IEnumerator work = Encode(plan, group, false, true);
-        try { while (work.MoveNext()) { } }
-        finally { (work as IDisposable)?.Dispose(); }
+        using (var pool = new PaintNormalBufferPool())
+        using (new OcbTextureUtils.ResetQualitySettings())
+            Encode(plan, group, pool, null);
     }
 
-    private static IEnumerator Encode(PaintNormalSmoothing.Plan plan, CustomTexturesReload.Mosaic group, bool deferred,
-        bool allowOverride = false)
+    public static void Encode(PaintNormalSmoothing.Plan plan, CustomTexturesReload.Mosaic group,
+        PaintNormalBufferPool pool, GpuRanges gpu)
     {
         var prepared = new List<ComputeBuffer>();
         var raw = new List<ComputeBuffer>();
@@ -81,20 +124,22 @@ internal static class PaintNormalRangeProcessor
         var stages = new List<Texture2D>();
         var outputs = new Texture2D[group.Count];
         PaintNormalTreatment.Settings treatment = PaintNormalTreatment.GetTreatment(group.First);
-        using (var bounds = new ComputeBuffer(4, 4))
+        using (var ownBounds = gpu == null ? new ComputeBuffer(4, 4) : null)
         {
-            bounds.SetData(new uint[] { 0x3f800000, 0x3f800000, 0, 0 });
+            ComputeBuffer bounds = gpu != null ? gpu.Bounds : ownBounds;
+            int offset = gpu != null ? gpu.NextOffset : 0;
+            bounds.SetData(new uint[] { 0x3f800000, 0x3f800000, 0, 0 }, 0, offset, 4);
             try
             {
                 ComputeShader shader = PaintNormalBC5.Converter;
+                bool smooth = PaintNormalPipeline.NeedsSmoothing(plan.Sources, group.First, group.Count);
                 for (int mip = 0; mip < plan.Original.mipmapCount; mip++)
                 {
                     int width = Math.Max(1, plan.Original.width >> mip);
                     int height = Math.Max(1, plan.Original.height >> mip);
                     int count = checked(width * height * group.Count);
-                    var filtered = new ComputeBuffer(count, 8);
+                    ComputeBuffer filtered = pool.Get(1 + mip, count);
                     prepared.Add(filtered);
-                    using (new OcbTextureUtils.ResetQualitySettings())
                     {
                         shader.SetInt("Width", width);
                         shader.SetInt("Height", height);
@@ -115,11 +160,7 @@ internal static class PaintNormalRangeProcessor
                         }
                         else
                         {
-                            if (pixels == null)
-                            {
-                                pixels = new ComputeBuffer(count, 8);
-                                raw.Add(pixels);
-                            }
+                            if (pixels == null) pixels = pool.Get(0, count);
                             for (int i = 0; i < group.Count; i++)
                             {
                                 Texture texture = PaintNormalPipeline.PrepareMip(plan.Sources[group.First + i], mip,
@@ -138,9 +179,9 @@ internal static class PaintNormalRangeProcessor
                             shader.SetFloat("Smoothing", 0.5f);
                             for (int i = 0; i < group.Count; i++)
                             {
-                                bool smooth = PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Off &&
-                                    plan.Sources[group.First + i].IsBC3;
-                                int filter = !smooth ? 0 : PaintNormalPipeline.Filter == PaintNormalPipeline.SmoothingFilter.Bilateral ? 2 : 1;
+                                // Tiles read back from the banks were already processed.
+                                bool processed = Array.IndexOf(plan.Banks, plan.Sources[group.First + i].Texture) >= 0;
+                                int filter = !smooth || processed ? 0 : PaintNormalPipeline.Filter == PaintNormalPipeline.SmoothingFilter.Bilateral ? 2 : 1;
                                 shader.SetInt("FilterMode", filter);
                                 shader.SetInt("TileIndex", i);
                                 shader.Dispatch(prepare, (width + 7) / 8, (height + 7) / 8, 1);
@@ -149,16 +190,13 @@ internal static class PaintNormalRangeProcessor
                     }
                     if (treatment != null && mip == 0)
                     {
-                        IEnumerator work = ApplyTreatment(plan, group, shader, filtered, treatment, raw, deferred);
-                        try { while (work.MoveNext()) yield return work.Current; }
-                        finally { (work as IDisposable)?.Dispose(); }
-                        if (Invalid(plan, group, allowOverride)) yield break;
+                        ApplyTreatment(plan, group, shader, filtered, treatment, raw);
                     }
-                    using (new OcbTextureUtils.ResetQualitySettings())
                     {
                         int reduce = PaintNormalPipeline.GetKernel(shader, "ReduceRange");
                         shader.SetBuffer(reduce, "PreparedPixels", filtered);
                         shader.SetBuffer(reduce, "RangeBounds", bounds);
+                        shader.SetInt("RangeOffset", offset);
                         shader.SetInt("PixelCount", count);
                         int groups = (count + 63) / 64;
                         int groupsX = Math.Min(groups, 65535);
@@ -167,26 +205,35 @@ internal static class PaintNormalRangeProcessor
                         shader.Dispatch(reduce, groupsX, groupsY, 1);
                     }
                 }
+                if (gpu != null)
+                {
+                    CustomTexturesCmd.NotifyAtlasChanged("opaque");
+                    EncodeDirect(plan, group, shader, prepared, bounds, Vector4.zero);
+                    gpu.Add(group);
+                    LogTreatment(group, treatment);
+                    return;
+                }
                 AsyncGPUReadbackRequest rangeRequest = AsyncGPUReadback.Request(bounds);
-                plan.Pending = rangeRequest;
-                plan.HasPending = true;
-                if (!deferred) rangeRequest.WaitForCompletion();
-                else while (!rangeRequest.done) yield return null;
-                plan.HasPending = false;
+                rangeRequest.WaitForCompletion();
                 if (rangeRequest.hasError) throw new InvalidOperationException("BC5 normal range readback failed.");
                 var values = rangeRequest.GetData<float>();
                 if (values.Length != 4)
                     throw new InvalidOperationException("BC5 normal range readback returned an invalid data size.");
-                if (!(values[0] >= 0 && values[0] <= values[2] && values[2] <= 1 &&
-                      values[1] >= 0 && values[1] <= values[3] && values[3] <= 1))
-                    throw new InvalidOperationException(string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                        "Invalid BC5 normal range for mosaic {0}: min ({1:R}, {2:R}), max ({3:R}, {4:R}).",
-                        group.First, values[0], values[1], values[2], values[3]));
-                var range = new Vector4(values[0], values[1], values[2] - values[0], values[3] - values[1]);
-                if (Invalid(plan, group, allowOverride)) yield break;
+                Vector4 range = ToRange(values.ToArray(), 0, group);
+                if (PaintNormalBlockCopy.IsAvailable(shader))
+                {
+                    CustomTexturesCmd.NotifyAtlasChanged("opaque");
+                    EncodeDirect(plan, group, shader, prepared, null, range);
+                    plan.Ranges.Set(group.First, group.Count, range);
+                    LogTreatment(group, treatment);
+                    return;
+                }
                 for (int i = 0; i < outputs.Length; i++)
+                {
                     outputs[i] = new Texture2D(plan.Original.width, plan.Original.height,
                         TextureFormat.BC5, plan.Original.mipmapCount > 1, true);
+                    outputs[i].ignoreMipmapLimit = true;
+                }
                 for (int mip = 0; mip < plan.Original.mipmapCount; mip++)
                 {
                     int width = Math.Max(1, plan.Original.width >> mip);
@@ -195,7 +242,6 @@ internal static class PaintNormalRangeProcessor
                     int blocks = checked(bx * by);
                     using (var encoded = new ComputeBuffer(checked(blocks * group.Count), 16))
                     {
-                        using (new OcbTextureUtils.ResetQualitySettings())
                         {
                             int kernel = PaintNormalPipeline.GetKernel(shader, "EncodeRangeTile");
                             shader.SetBuffer(kernel, "PreparedPixels", prepared[mip]);
@@ -215,30 +261,16 @@ internal static class PaintNormalRangeProcessor
                             }
                         }
                         AsyncGPUReadbackRequest request = AsyncGPUReadback.Request(encoded);
-                        plan.Pending = request;
-                        plan.HasPending = true;
-                        try
-                        {
-                            if (!deferred) request.WaitForCompletion();
-                            else while (!request.done) yield return null;
-                            if (request.hasError) throw new InvalidOperationException("Range-remapped BC5 readback failed.");
-                            var data = request.GetData<byte>();
-                            int bytes = checked(blocks * 16);
-                            if (data.Length != checked(bytes * group.Count))
-                                throw new InvalidOperationException("Range-remapped BC5 readback returned an invalid data size.");
-                            for (int i = 0; i < group.Count; i++) outputs[i].SetPixelData(data.GetSubArray(i * bytes, bytes), mip);
-                        }
-                        finally
-                        {
-                            if (!request.done) request.WaitForCompletion();
-                            plan.HasPending = false;
-                        }
+                        request.WaitForCompletion();
+                        if (request.hasError) throw new InvalidOperationException("Range-remapped BC5 readback failed.");
+                        var data = request.GetData<byte>();
+                        int bytes = checked(blocks * 16);
+                        if (data.Length != checked(bytes * group.Count))
+                            throw new InvalidOperationException("Range-remapped BC5 readback returned an invalid data size.");
+                        for (int i = 0; i < group.Count; i++) outputs[i].SetPixelData(data.GetSubArray(i * bytes, bytes), mip);
                     }
-                    if (Invalid(plan, group, allowOverride)) yield break;
                 }
-                if (Invalid(plan, group, allowOverride)) yield break;
                 CustomTexturesCmd.NotifyAtlasChanged("opaque");
-                using (new OcbTextureUtils.ResetQualitySettings())
                 using (var commands = new CommandBuffer())
                 {
                     for (int i = 0; i < group.Count; i++)
@@ -252,28 +284,60 @@ internal static class PaintNormalRangeProcessor
                     Graphics.ExecuteCommandBuffer(commands);
                     plan.Ranges.Set(group.First, group.Count, range);
                 }
-                if (treatment != null)
-                    Log.Out("[OcbCustomTextures] Treated block paint mosaic {0} ({1}): blur {2}, strength {3}.",
-                        group.First, treatment.Id, treatment.Blur, treatment.Strength);
-                if (deferred) PaintTexturePreviews.Refresh(group.First, group.Count);
+                LogTreatment(group, treatment);
             }
             finally
             {
-                if (plan.HasPending && !plan.Pending.done)
-                    plan.Pending.WaitForCompletion();
-                plan.Pending = default(AsyncGPUReadbackRequest);
-                plan.HasPending = false;
                 foreach (Texture2D stage in stages) UnityEngine.Object.Destroy(stage);
                 foreach (ComputeBuffer buffer in raw) buffer.Dispose();
-                foreach (ComputeBuffer buffer in prepared) buffer.Dispose();
                 foreach (Texture2D output in outputs) if (output != null) UnityEngine.Object.Destroy(output);
             }
         }
     }
 
-    private static IEnumerator ApplyTreatment(PaintNormalSmoothing.Plan plan, CustomTexturesReload.Mosaic group,
+    public static void EncodeDirect(PaintNormalSmoothing.Plan plan, CustomTexturesReload.Mosaic group,
+        ComputeShader shader, List<ComputeBuffer> prepared, ComputeBuffer bounds, Vector4 range)
+    {
+        // With a bounds buffer the shader reads the range itself, at the current RangeOffset.
+        int kernel = PaintNormalPipeline.GetKernel(shader,
+            bounds != null ? PaintNormalBlockCopy.GpuRangeKernel : PaintNormalBlockCopy.Kernel);
+        if (bounds != null) shader.SetBuffer(kernel, "RangeBounds", bounds);
+        shader.SetInt("MosaicColumns", group.Width);
+        shader.SetInt("MosaicRows", group.Height);
+        shader.SetVector("NormalRange", range);
+        for (int mip = 0; mip < plan.Original.mipmapCount; mip++)
+        {
+            int width = Math.Max(1, plan.Original.width >> mip);
+            int height = Math.Max(1, plan.Original.height >> mip);
+            int bx = (width + 3) / 4, by = (height + 3) / 4;
+            RenderTexture blocks = PaintNormalBlockCopy.GetTarget(bx, by);
+            shader.SetBuffer(kernel, "PreparedPixels", prepared[mip]);
+            shader.SetTexture(kernel, "BlockTexture", blocks);
+            shader.SetInt("Width", width);
+            shader.SetInt("Height", height);
+            shader.SetInt("BlocksX", bx);
+            shader.SetInt("BlocksY", by);
+            for (int i = 0; i < group.Count; i++)
+            {
+                int slice = group.First + i;
+                shader.SetInt("TileIndex", i);
+                shader.Dispatch(kernel, (bx + 7) / 8, (by + 7) / 8, 1);
+                Graphics.CopyTexture(blocks, 0, 0, plan.Banks[slice / PaintTextures.BankSize],
+                    slice % PaintTextures.BankSize, mip);
+            }
+        }
+    }
+
+    public static void LogTreatment(CustomTexturesReload.Mosaic group, PaintNormalTreatment.Settings treatment)
+    {
+        if (treatment != null)
+            Log.Out("[OcbCustomTextures] Treated block paint mosaic {0} ({1}): blur {2}, strength {3}.",
+                group.First, treatment.Id, treatment.Blur, treatment.Strength);
+    }
+
+    public static void ApplyTreatment(PaintNormalSmoothing.Plan plan, CustomTexturesReload.Mosaic group,
         ComputeShader shader, ComputeBuffer pixels, PaintNormalTreatment.Settings treatment,
-        List<ComputeBuffer> temporary, bool deferred)
+        List<ComputeBuffer> temporary)
     {
         int width = plan.Original.width, height = plan.Original.height;
         int count = checked(width * height * group.Count);
@@ -294,7 +358,6 @@ internal static class PaintNormalRangeProcessor
             kernelWeights.SetData(weights);
             var vectors = new ComputeBuffer(count, 16);
             temporary.Add(vectors);
-            using (new OcbTextureUtils.ResetQualitySettings())
             {
                 shader.SetInt("Width", width);
                 shader.SetInt("Height", height);
@@ -311,7 +374,7 @@ internal static class PaintNormalRangeProcessor
                 }
             }
         }
-        if (treatment.Strength >= 1) yield break;
+        if (treatment.Strength >= 1) return;
         int groups = (count + 63) / 64;
         int groupsX = Math.Min(groups, 65535);
         int groupsY = Math.Min((groups + groupsX - 1) / groupsX, 65535);
@@ -324,11 +387,7 @@ internal static class PaintNormalRangeProcessor
         shader.SetInt("ReductionWidth", groupsX * 64);
         shader.Dispatch(reduce, groupsX, groupsY, 1);
         AsyncGPUReadbackRequest request = AsyncGPUReadback.Request(partials);
-        plan.Pending = request;
-        plan.HasPending = true;
-        if (!deferred) request.WaitForCompletion();
-        else while (!request.done) yield return null;
-        plan.HasPending = false;
+        request.WaitForCompletion();
         if (request.hasError) throw new InvalidOperationException("Block paint normal mean readback failed.");
         var data = request.GetData<Vector2>();
         if (data.Length != groupsX * groupsY)

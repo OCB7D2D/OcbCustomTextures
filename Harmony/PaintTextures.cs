@@ -29,6 +29,7 @@ public static class PaintTextures
     internal static IEnumerable<TextureConfig> ConfiguredTextures => PaintConfigs.Values;
     internal static bool Ready { get; private set; }
     internal static bool InitializationPending { get; private set; }
+    internal static bool InitializationRunning => runningGeneration == paintGeneration;
 
     // ####################################################################
     // Track block paint atlas state and texture banks
@@ -55,6 +56,11 @@ public static class PaintTextures
     static string lastPaintConfig, pendingPaintConfig, lastShaderConfiguration;
     static int lastSliceCount, lastBankSize;
     static MeshDescription pendingPaintMesh;
+    // A new config or world starts a new generation. Unity never disposes a
+    // stopped coroutine, so an abandoned pass can't clear its own state.
+    static int paintGeneration;
+    // Set while a pass yields across frames, so no second pass starts meanwhile
+    static int runningGeneration = -1;
     static int pendingAddedPaints, pendingTotalPaints;
 
     internal static int BankSize { get; private set; }
@@ -141,6 +147,7 @@ public static class PaintTextures
         InitializationPending = true;
         Ready = false;
         pendingPaintMesh = null;
+        paintGeneration++;
         string config = root.ToString(SaveOptions.DisableFormatting);
         MeshDescription[] meshes = MeshDescription.meshes;
         bool reuseAtlas = meshes != null &&
@@ -148,8 +155,6 @@ public static class PaintTextures
         if (reuseAtlas && !string.Equals(lastPaintConfig, config, StringComparison.Ordinal))
             throw new InvalidOperationException("Block paint configuration changed while reloading an already-patched atlas; restart the game to apply changes.");
 
-        if (reuseAtlas) PaintNormalSmoothing.Suspend(lastNormalBank);
-        else PaintNormalSmoothing.Cancel();
         PaintShader.InvalidateMosaicLookup();
         PaintMosaicOverrides.Reset();
         if (!reuseAtlas)
@@ -171,7 +176,7 @@ public static class PaintTextures
         pendingPaintConfig = config;
         PaintsAdded = 0;
         PaintConfigs.Clear();
-        PaintNormalPipeline.Mode = PaintNormalPipeline.SmoothingMode.Deferred;
+        PaintNormalPipeline.Mode = PaintNormalPipeline.SmoothingMode.Gpu;
         PaintNormalPipeline.Filter = PaintNormalPipeline.SmoothingFilter.Gaussian;
         PaintNormalTreatment.Parse(root);
         var numericPaintIds = new Dictionary<long, string>();
@@ -180,9 +185,15 @@ public static class PaintTextures
             if (el.Name == "normal-smoothing")
             {
                 string value = (string)el.Attribute("value");
+                if (string.Equals(value, "deferred", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(value, "immediate", StringComparison.OrdinalIgnoreCase))
+                {
+                    Log.Warning("[OcbCustomTextures] Block paint normal smoothing mode {0} was replaced, using gpu.", value);
+                    value = "gpu";
+                }
                 if (!Enum.TryParse(value, true, out PaintNormalPipeline.SmoothingMode mode) ||
                     !Enum.IsDefined(typeof(PaintNormalPipeline.SmoothingMode), mode))
-                    throw new InvalidOperationException("Invalid block paint normal smoothing mode: " + value + ". Use off, immediate, or deferred.");
+                    throw new InvalidOperationException("Invalid block paint normal smoothing mode: " + value + ". Use gpu, cpu, or off.");
                 string filterValue = (string)el.Attribute("filter");
                 if (filterValue != null)
                 {
@@ -487,33 +498,42 @@ public static class PaintTextures
 
     internal static void CompletePendingInitialization()
     {
+        IEnumerator work = CompletePendingInitialization(null);
+        try { while (work.MoveNext()) { } }
+        finally { (work as IDisposable)?.Dispose(); }
+    }
+
+    public static IEnumerator CompletePendingInitialization(Action<int, int> progress)
+    {
         MeshDescription paint = pendingPaintMesh;
-        if (paint == null) return;
+        // The running pass completes the initialization
+        if (paint == null || InitializationRunning) yield break;
         bool isDedicatedServer = GameManager.IsDedicatedServer;
-        if (!isDedicatedServer && BankCount > 1) PaintShader.RequireBankSupport();
-        PaintNormalSmoothing.Plan smoothing = PatchCustomPaints(pendingAddedPaints, pendingTotalPaints, out bool _);
+        int generation = paintGeneration;
+        runningGeneration = generation;
+        try
+        {
+            if (!isDedicatedServer && BankCount > 1) PaintShader.RequireBankSupport();
+            var result = new PaintPatchResult();
+            IEnumerator patch = PatchCustomPaints(pendingAddedPaints, pendingTotalPaints, result, progress);
+            try { while (patch.MoveNext()) yield return patch.Current; }
+            finally { (patch as IDisposable)?.Dispose(); }
+        }
+        finally { if (runningGeneration == generation) runningGeneration = -1; }
+        // The world was closed in the meantime
+        if (pendingPaintMesh != paint || paintGeneration != generation) yield break;
         try
         {
             paintMappingAtlas = (TextureAtlasBlocks)paint.textureAtlas;
             Ready = !isDedicatedServer;
             PaintMosaicOverrides.ApplyIfReady();
             PaintShader.ApplyIfReady();
-            PaintNormalSmoothing.Resume(paint);
-            if (smoothing != null)
-            {
-                PaintNormalSmoothing.StartDeferred(smoothing, paint);
-                smoothing = null;
-            }
         }
         catch
         {
             Ready = false;
-            if (IsRetainedPaintAtlas(paint.textureAtlas as TextureAtlasBlocks))
-                PaintNormalSmoothing.Suspend(lastNormalBank);
-            else PaintNormalSmoothing.Cancel();
             throw;
         }
-        finally { smoothing?.Dispose(); }
         lastPaintConfig = pendingPaintConfig;
         lastShaderConfiguration = isDedicatedServer ? null : PaintShader.TextureConfiguration;
         lastSliceCount = SliceCount;
@@ -524,7 +544,8 @@ public static class PaintTextures
 
     private static void FinishConfigLoad(bool allowPreviousConfiguration)
     {
-        if (!InitializationPending) return;
+        // A running pass is not done yet, but will complete it
+        if (!InitializationPending || InitializationRunning) return;
         if (allowPreviousConfiguration && PaintShader.HasWorldConfiguration)
         {
             PaintShader.RestoreMosaicConfiguration();
@@ -541,6 +562,8 @@ public static class PaintTextures
             while (original.MoveNext()) yield return original.Current;
         }
         finally { (original as IDisposable)?.Dispose(); }
+        // Loading is only complete once a running pass is
+        while (InitializationRunning) yield return null;
         if (InitializationPending)
         {
             WorldStaticData.LoadAllXmlsCoComplete = false;
@@ -602,17 +625,17 @@ public static class PaintTextures
         }
     }
 
-    /// <summary>Suspends asynchronous normal work and clears world-scoped atlas state before teardown.</summary>
+    /// <summary>Restores modified slices and clears world-scoped atlas state before teardown.</summary>
     [HarmonyPatch(typeof(GameManager), "SaveAndCleanupWorld")]
     private static class SaveAndCleanupWorld
     {
         private static void Prefix()
         {
-            PaintNormalSmoothing.Suspend(lastNormalBank);
             CustomTexturesReload.RestoreOriginalSlices();
             Ready = false;
             pendingPaintMesh = null;
             InitializationPending = false;
+            paintGeneration++;
             PaintMosaicOverrides.Reset();
             PaintNormalTreatment.Reset();
             TextureAssetUrl.ClearDiskCache();
@@ -632,7 +655,6 @@ public static class PaintTextures
         private static void Postfix(bool __result)
         {
             if (!__result) return;
-            PaintNormalSmoothing.Cancel();
             CustomTexturesReload.RestoreOriginalSlices();
             CustomTexturesReload.ClearModifiedBanks();
             PaintNormalRanges.Clear();
@@ -726,11 +748,16 @@ public static class PaintTextures
             ReferenceEquals(atlas.specularTexture, lastSpecularBank);
     }
 
-    private static PaintNormalSmoothing.Plan PatchCustomPaints(int addedPaints, int totalPaints,
-        out bool installed, bool forceRebuild = false)
+    public sealed class PaintPatchResult
     {
-        installed = false;
-        if (GameManager.IsDedicatedServer) return null;
+        public bool Installed;
+    }
+
+    public static IEnumerator PatchCustomPaints(int addedPaints, int totalPaints,
+        PaintPatchResult result, Action<int, int> progress, bool forceRebuild = false)
+    {
+        if (GameManager.IsDedicatedServer) yield break;
+        int generation = paintGeneration;
         var paint = MeshDescription.meshes[MeshDescription.MESH_OPAQUE];
         // ToDo: Resize UvMapping in once go here!?
         if (paint == null) throw new Exception("MESH MISSING");
@@ -747,20 +774,23 @@ public static class PaintTextures
             if (lastSliceCount != SliceCount || lastBankSize != BankSize ||
                 !string.Equals(lastShaderConfiguration, PaintShader.TextureConfiguration, StringComparison.Ordinal) ||
                 CustomTexturesReload.HasModifiedBanks(atlas))
-                return RebuildRetainedPaints(paint, atlas, addedPaints, totalPaints, out installed);
+            {
+                IEnumerator rebuild = RebuildRetainedPaints(paint, atlas, addedPaints, totalPaints, result, progress);
+                try { while (rebuild.MoveNext()) yield return rebuild.Current; }
+                finally { (rebuild as IDisposable)?.Dispose(); }
+                yield break;
+            }
             for (int bank = 1; bank < BankCount; bank++)
                 for (int channel = 0; channel < ExtraBanks.Length; channel++)
                     if (ExtraBanks[channel][bank] == null)
                         throw new InvalidOperationException("A retained block paint texture bank is missing during prefab-editor reload.");
-            return null;
+            yield break;
         }
-        PaintNormalSmoothing.Cancel();
         var cmds = new CommandBuffer();
         var temporaryTextures = new List<Texture>();
         var normalOwned = new List<Texture>();
         Texture2DArray[] albedoBanks = null, normalBanks = null, specularBanks = null;
         PaintNormalSmoothing.Plan smoothing = null;
-        bool completed = false;
         try
         {
             albedoBanks = ApplyAlbedoTextures(albedo2Darr, cmds, temporaryTextures);
@@ -772,12 +802,34 @@ public static class PaintTextures
                 if (convertNormals)
                 {
                     var sources = LoadNormalSources(norm2Darr, normalOwned);
-                    normalBanks = PaintNormalPipeline.Convert(norm2Darr, sources, BankSize);
+                    normalBanks = PaintNormalPipeline.Convert(norm2Darr, sources, BankSize,
+                        PaintNormalBC5.RangeAvailable ? PaintNormalRangeProcessor.GetOverwritten(paint, sources) : null);
                     smoothing = new PaintNormalSmoothing.Plan(sources, normalBanks, norm2Darr, normalOwned);
-                    if (PaintNormalPipeline.Mode == PaintNormalPipeline.SmoothingMode.Immediate)
-                        PaintNormalSmoothing.RunImmediate(smoothing, paint);
                 }
                 else normalBanks = ApplyNormalTextures(norm2Darr, cmds, temporaryTextures);
+            }
+            if (smoothing != null &&
+                (PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Off || smoothing.Ranges != null))
+            {
+                IEnumerator work = PaintNormalSmoothing.Run(smoothing, paint, progress);
+                try
+                {
+                    while (true)
+                    {
+                        bool moved;
+                        using (new ResetQualitySettings()) moved = work.MoveNext();
+                        if (!moved) break;
+                        yield return work.Current;
+                        // The world was closed in the meantime, e.g. by a lost connection
+                        if (pendingPaintMesh != paint || paintGeneration != generation) yield break;
+                    }
+                }
+                finally { (work as IDisposable)?.Dispose(); }
+            }
+            // The converted sources are not needed once the banks are complete.
+            smoothing?.Dispose();
+            using (new ResetQualitySettings())
+            {
                 specularBanks = ApplySpecularTexture(spec2Darr, cmds, temporaryTextures);
                 Graphics.ExecuteCommandBuffer(cmds);
             }
@@ -797,7 +849,7 @@ public static class PaintTextures
             paint.TexDiffuse = atlas.diffuseTexture = albedoBanks[0];
             paint.TexNormal = atlas.normalTexture = normalBanks[0];
             paint.TexSpecular = atlas.specularTexture = specularBanks[0];
-            installed = true;
+            result.Installed = true;
             if (estimated)
             {
                 long totalBytes = albedoBytes + normalBytes + moerBytes;
@@ -824,8 +876,7 @@ public static class PaintTextures
             #if DEBUG
             Log.Out("[OcbCustomTextures] Set albedo: {0}", paint.TexDiffuse);
             #endif
-            if (smoothing == null) OcbCustomTextures.ReleaseTexture(norm2Darr, normalBanks[0]);
-            else smoothing.ReleaseOriginal = true;
+            OcbCustomTextures.ReleaseTexture(norm2Darr, normalBanks[0]);
             #if DEBUG
             Log.Out("[OcbCustomTextures] Set normal: {0}", paint.TexNormal);
             #endif
@@ -834,24 +885,16 @@ public static class PaintTextures
             Log.Out("[OcbCustomTextures] Set MOER: {0}", paint.TexSpecular);
             #endif
             paint.ReloadTextureArrays(false);
-            if (smoothing != null && PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Deferred &&
-                (PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Off || smoothing.Ranges == null))
-            {
-                smoothing.Dispose();
-                smoothing = null;
-            }
             lastAlbedoBank = albedoBanks[0];
             lastNormalBank = normalBanks[0];
             lastSpecularBank = specularBanks[0];
-            completed = true;
-            return smoothing;
         }
         finally
         {
             cmds.Release();
             foreach (Texture texture in temporaryTextures)
                 UnityEngine.Object.Destroy(texture);
-            if (!installed)
+            if (!result.Installed)
             {
                 if (smoothing != null) smoothing.Dispose();
                 else foreach (Texture texture in normalOwned) UnityEngine.Object.Destroy(texture);
@@ -859,22 +902,16 @@ public static class PaintTextures
                 DestroyBanks(norm2Darr, normalBanks);
                 DestroyBanks(spec2Darr, specularBanks);
             }
-            else
-            {
-                if (!completed) smoothing?.Dispose();
-                MissingPaintTexture.Release();
-            }
+            else MissingPaintTexture.Release();
         }
     }
 
-    private static PaintNormalSmoothing.Plan RebuildRetainedPaints(MeshDescription paint,
-        TextureAtlasBlocks atlas, int addedPaints, int totalPaints, out bool installed)
+    public static IEnumerator RebuildRetainedPaints(MeshDescription paint,
+        TextureAtlasBlocks atlas, int addedPaints, int totalPaints, PaintPatchResult result, Action<int, int> progress)
     {
-        installed = false;
         if (WorldStaticData.meshDescCol == null || !ReferenceEquals(paint.TexDiffuse, atlas.diffuseTexture) ||
             !ReferenceEquals(paint.TexNormal, atlas.normalTexture) || !ReferenceEquals(paint.TexSpecular, atlas.specularTexture))
             throw new InvalidOperationException("Cannot rebuild inconsistent retained block paint texture banks.");
-        PaintNormalSmoothing.Cancel();
         CustomTexturesReload.RestoreOriginalSlices();
         Texture[] previous = { paint.TexDiffuse, paint.TexNormal, paint.TexSpecular };
         Texture[] sources = new Texture[3];
@@ -894,11 +931,13 @@ public static class PaintTextures
             atlas.normalTexture = sources[1];
             atlas.specularTexture = sources[2];
             Log.Out("[OcbCustomTextures] Rebuilding retained block paint texture banks for the new world.");
-            return PatchCustomPaints(addedPaints, totalPaints, out installed, true);
+            IEnumerator patch = PatchCustomPaints(addedPaints, totalPaints, result, progress, true);
+            try { while (patch.MoveNext()) yield return patch.Current; }
+            finally { (patch as IDisposable)?.Dispose(); }
         }
         finally
         {
-            if (!installed)
+            if (!result.Installed)
             {
                 paint.TexDiffuse = atlas.diffuseTexture = previous[0];
                 paint.TexNormal = atlas.normalTexture = previous[1];
@@ -912,6 +951,25 @@ public static class PaintTextures
                     OcbCustomTextures.ReleaseTexture(previous[i], null);
                 CustomTexturesReload.ClearModifiedBanks();
             }
+        }
+    }
+
+    [HarmonyPatch(typeof(MeshDescriptionCollection), "LoadTextureArrays")]
+    public static class TextureReloadCompletion
+    {
+        public static void Postfix(bool _isReload, ref IEnumerator __result)
+        {
+            if (_isReload && Ready && !GameManager.IsDedicatedServer)
+                __result = ReportCompletion(__result);
+        }
+
+        public static IEnumerator ReportCompletion(IEnumerator original)
+        {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            try { while (original.MoveNext()) yield return original.Current; }
+            finally { (original as IDisposable)?.Dispose(); }
+            timer.Stop();
+            Log.Out("[OcbCustomTextures] Texture reload finished in {0:F2} seconds overall.", timer.Elapsed.TotalSeconds);
         }
     }
 
@@ -1093,17 +1151,18 @@ public static class PaintTextures
             bool installed = false;
             try
             {
-                if (channelIndex == 1) PaintNormalSmoothing.Cancel();
                 bool convertNormals = channelIndex == 1 && texture.format == TextureFormat.DXT5 && PaintNormalBC5.IsAvailable();
                 if (channelIndex == 1 && PaintNormalTreatment.Configured && (!convertNormals || !PaintNormalBC5.RangeAvailable))
                     throw new InvalidOperationException("Block paint normal treatment requires range-remapped BC5 and an updated converter bundle.");
                 if (convertNormals)
                 {
                     var sources = LoadNormalSources(texture, normalOwned);
-                    banks = PaintNormalPipeline.Convert(texture, sources, BankSize);
+                    banks = PaintNormalPipeline.Convert(texture, sources, BankSize, PaintNormalBC5.RangeAvailable
+                        ? PaintNormalRangeProcessor.GetOverwritten(MeshDescription.meshes[MeshDescription.MESH_OPAQUE], sources)
+                        : null);
                     smoothing = new PaintNormalSmoothing.Plan(sources, banks, texture, normalOwned);
-                    if (PaintNormalPipeline.Mode == PaintNormalPipeline.SmoothingMode.Immediate)
-                        PaintNormalSmoothing.RunImmediate(smoothing, MeshDescription.meshes[MeshDescription.MESH_OPAQUE]);
+                    if (PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Off || smoothing.Ranges != null)
+                        PaintNormalSmoothing.RunNow(smoothing, MeshDescription.meshes[MeshDescription.MESH_OPAQUE]);
                 }
                 else banks = apply(texture, cmds, temporaryTextures);
                 Graphics.ExecuteCommandBuffer(cmds);
@@ -1111,8 +1170,7 @@ public static class PaintTextures
                     texture, banks, out long totalBytes, out long addedBytes);
                 previous = ReplaceExtraBanks(channelIndex, banks);
                 PaintMosaicOverrides.ApplyChannel(banks[0], channel);
-                if (smoothing == null) OcbCustomTextures.ReleaseTexture(texture, banks[0]);
-                else smoothing.ReleaseOriginal = true;
+                OcbCustomTextures.ReleaseTexture(texture, banks[0]);
                 RetireExtraBanks(previous);
                 installed = true;
                 if (!estimated)
@@ -1127,14 +1185,6 @@ public static class PaintTextures
                         channel, toReadableSize(totalBytes));
                 }
                 Log.Out("[OcbCustomTextures] Patched: {0} ({1} banks)", banks[0], banks.Length);
-                if (smoothing != null)
-                {
-                    if (PaintNormalPipeline.Mode == PaintNormalPipeline.SmoothingMode.Deferred ||
-                        PaintNormalPipeline.Mode == PaintNormalPipeline.SmoothingMode.Off && smoothing.Ranges != null)
-                        PaintNormalSmoothing.StartDeferred(smoothing, MeshDescription.meshes[MeshDescription.MESH_OPAQUE]);
-                    else smoothing.Dispose();
-                    smoothing = null;
-                }
                 RememberPaintBank(channelIndex, banks[0]);
                 return banks[0];
             }

@@ -7,6 +7,8 @@
 #pragma kernel PrepareRangeTile SOURCE_MOSAIC
 #pragma kernel ReduceRange SOURCE_MOSAIC
 #pragma kernel EncodeRangeTile SOURCE_MOSAIC
+#pragma kernel EncodeRangeTileDirect SOURCE_MOSAIC
+#pragma kernel EncodeRangeTileGpuRange SOURCE_MOSAIC
 #pragma kernel EncodeRangeArray SOURCE_ARRAY
 #pragma kernel BlurNormalHorizontal SOURCE_MOSAIC
 #pragma kernel BlurNormalVertical SOURCE_MOSAIC
@@ -20,6 +22,8 @@ Texture2DArray<float4> Source;
 Texture2D<float4> Source;
 #endif
 RWStructuredBuffer<uint4> Blocks;
+// One texel per BC5 block, copied straight into the block-compressed array.
+RWTexture2D<uint4> BlockTexture;
 uint Width, Height, Mip, FirstSlice, BlocksX, BlocksY, OutputOffset;
 
 // MosaicPixels is a bottom-first, row-major float2 image of Width*MosaicColumns
@@ -33,6 +37,8 @@ uint MosaicColumns, MosaicRows, TileIndex;
 uint FilterMode, PixelCount, ReductionWidth;
 float Smoothing;
 float4 NormalRange;
+// First of the four RangeBounds entries (min x, min y, max x, max y) in use.
+uint RangeOffset;
 RWStructuredBuffer<float4> BlurVectors;
 RWStructuredBuffer<float2> PreviousPixels;
 RWStructuredBuffer<float2> MeanPartials;
@@ -377,30 +383,59 @@ void ReduceRange(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
     }
     if (index == 0)
     {
-        InterlockedMin(RangeBounds[0], RangeMinima[0].x <= 0.0 ? 0 : asuint(RangeMinima[0].x));
-        InterlockedMin(RangeBounds[1], RangeMinima[0].y <= 0.0 ? 0 : asuint(RangeMinima[0].y));
-        InterlockedMax(RangeBounds[2], RangeMaxima[0].x <= 0.0 ? 0 : asuint(RangeMaxima[0].x));
-        InterlockedMax(RangeBounds[3], RangeMaxima[0].y <= 0.0 ? 0 : asuint(RangeMaxima[0].y));
+        InterlockedMin(RangeBounds[RangeOffset + 0], RangeMinima[0].x <= 0.0 ? 0 : asuint(RangeMinima[0].x));
+        InterlockedMin(RangeBounds[RangeOffset + 1], RangeMinima[0].y <= 0.0 ? 0 : asuint(RangeMinima[0].y));
+        InterlockedMax(RangeBounds[RangeOffset + 2], RangeMaxima[0].x <= 0.0 ? 0 : asuint(RangeMaxima[0].x));
+        InterlockedMax(RangeBounds[RangeOffset + 3], RangeMaxima[0].y <= 0.0 ? 0 : asuint(RangeMaxima[0].y));
     }
 #endif
 }
 
-[numthreads(8, 8, 1)]
-void EncodeRangeTile(uint3 id : SV_DispatchThreadID)
-{
 #if defined(SOURCE_MOSAIC)
-    if (id.x >= BlocksX || id.y >= BlocksY) return;
+uint4 EncodeRangeBlock(uint2 block, float4 range)
+{
     uint2 origin = MosaicTileOrigin();
     uint stride = Width * MosaicColumns;
     float xs[16], ys[16];
     [unroll] for (uint y = 0; y < 4; y++)
         [unroll] for (uint x = 0; x < 4; x++)
         {
-            uint2 pos = origin + uint2(min(id.x * 4 + x, Width - 1), min(id.y * 4 + y, Height - 1));
-            float2 value = (PreparedPixels[pos.y * stride + pos.x] - NormalRange.xy) / max(NormalRange.zw, 1e-20);
+            uint2 pos = origin + uint2(min(block.x * 4 + x, Width - 1), min(block.y * 4 + y, Height - 1));
+            float2 value = (PreparedPixels[pos.y * stride + pos.x] - range.xy) / max(range.zw, 1e-20);
             xs[y * 4 + x] = value.x;
             ys[y * 4 + x] = value.y;
         }
-    Blocks[OutputOffset + id.y * BlocksX + id.x] = uint4(EncodeChannel(xs), EncodeChannel(ys));
+    return uint4(EncodeChannel(xs), EncodeChannel(ys));
+}
+#endif
+
+[numthreads(8, 8, 1)]
+void EncodeRangeTile(uint3 id : SV_DispatchThreadID)
+{
+#if defined(SOURCE_MOSAIC)
+    if (id.x >= BlocksX || id.y >= BlocksY) return;
+    Blocks[OutputOffset + id.y * BlocksX + id.x] = EncodeRangeBlock(id.xy, NormalRange);
+#endif
+}
+
+[numthreads(8, 8, 1)]
+void EncodeRangeTileDirect(uint3 id : SV_DispatchThreadID)
+{
+#if defined(SOURCE_MOSAIC)
+    if (id.x >= BlocksX || id.y >= BlocksY) return;
+    BlockTexture[id.xy] = EncodeRangeBlock(id.xy, NormalRange);
+#endif
+}
+
+// Like EncodeRangeTileDirect, but takes the range from the reduction result
+// so that the CPU does not have to wait for it.
+[numthreads(8, 8, 1)]
+void EncodeRangeTileGpuRange(uint3 id : SV_DispatchThreadID)
+{
+#if defined(SOURCE_MOSAIC)
+    if (id.x >= BlocksX || id.y >= BlocksY) return;
+    float2 minimum = asfloat(uint2(RangeBounds[RangeOffset], RangeBounds[RangeOffset + 1]));
+    float2 maximum = asfloat(uint2(RangeBounds[RangeOffset + 2], RangeBounds[RangeOffset + 3]));
+    BlockTexture[id.xy] = EncodeRangeBlock(id.xy, float4(minimum, maximum - minimum));
 #endif
 }

@@ -58,8 +58,6 @@ internal static class CustomTexturesReload
         private readonly List<OriginalSlices> slices = new List<OriginalSlices>();
         private readonly Texture2DArray[] modified = (Texture2DArray[])ModifiedBanks.Clone();
         private readonly int backupCount = OriginalBackups.Count;
-        private readonly Dictionary<PaintNormalSmoothing.Plan, bool[]> invalidation =
-            PaintNormalSmoothing.CaptureInvalidation();
         private readonly PaintNormalRanges ranges;
         private readonly Vector4[] rangeValues;
 
@@ -109,7 +107,6 @@ internal static class CustomTexturesReload
                         for (int mip = 0; mip < item.Bank.mipmapCount; mip++)
                             Graphics.CopyTexture(item.Copy, i, mip, item.Bank, item.First + i, mip);
             if (ranges != null) ranges.Restore(mosaic.First, rangeValues);
-            PaintNormalSmoothing.RestoreInvalidation(invalidation);
             for (int i = OriginalBackups.Count - 1; i >= backupCount; i--)
             {
                 UnityEngine.Object.Destroy(OriginalBackups[i].Copy);
@@ -440,14 +437,10 @@ internal static class CustomTexturesReload
             {
                 smoothing = ReloadMosaic(mesh, mosaic, configs);
                 PaintMosaicOverrides.ApplyMosaic(mesh, mosaic);
-                if (smoothing != null && PaintNormalPipeline.Mode == PaintNormalPipeline.SmoothingMode.Immediate)
-                    PaintNormalSmoothing.RunImmediate(smoothing, mesh);
+                if (smoothing != null &&
+                    (PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Off || smoothing.Ranges != null))
+                    PaintNormalSmoothing.RunNow(smoothing, mesh);
                 PaintTexturePreviews.Refresh(mosaic.First, mosaic.Count);
-                if (smoothing != null && PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Immediate)
-                {
-                    PaintNormalSmoothing.StartDeferred(smoothing, mesh);
-                    smoothing = null;
-                }
             }
             finally { smoothing?.Dispose(); }
         });
@@ -511,7 +504,6 @@ internal static class CustomTexturesReload
             MarkModified(albedoBanks, mosaic, 0);
             MarkModified(normalBanks, mosaic, 1);
             MarkModified(specularBanks, mosaic, 2);
-            PaintNormalSmoothing.Invalidate(mosaic.First, mosaic.Count);
             PaintNormalRanges ranges = PaintNormalRanges.Get(normalBanks[0]);
             if (ranges != null) ranges.RestoreIdentity(normalBanks, mosaic.First, mosaic.Count, PaintTextures.BankSize);
             using (new OcbTextureUtils.ResetQualitySettings())
@@ -531,8 +523,8 @@ internal static class CustomTexturesReload
                 if (temporary.Remove(source.Texture)) owned.Add(source.Texture);
             var plan = new PaintNormalSmoothing.Plan(normalSources, normalBanks, normalBanks[0], owned);
             if (plan.Ranges != null)
-                for (int i = 0; i < plan.Invalidated.Length; i++)
-                    plan.Invalidated[i] = i < mosaic.First || i >= mosaic.First + mosaic.Count;
+                for (int i = 0; i < plan.Excluded.Length; i++)
+                    plan.Excluded[i] = i < mosaic.First || i >= mosaic.First + mosaic.Count;
             return plan;
         }
         finally
@@ -554,6 +546,7 @@ internal static class CustomTexturesReload
         bool destinationMatched = texture is Texture2D exact &&
             exact.format == destination.format && exact.width == destination.width &&
             exact.height == destination.height && exact.mipmapCount == destination.mipmapCount;
+        Texture2D uncompressed = null;
         if (texture is Texture2D standalone && source != null && !source.Path.IsBundle)
         {
             if (channel == 1 && destination.format == TextureFormat.BC5 && !destinationMatched)
@@ -561,6 +554,7 @@ internal static class CustomTexturesReload
                 Texture2D resized = OcbTextureUtils.ConvertStandaloneSource(standalone,
                     destination, true);
                 temporary.Add(resized);
+                uncompressed = resized;
                 texture = PaintNormalBC5.ConvertPatch(resized, 0,
                     destination.width, destination.height, destination.mipmapCount, 0);
                 temporary.Add(texture);
@@ -584,7 +578,7 @@ internal static class CustomTexturesReload
             destinationMatched ? 0 : -1);
         if (normalSources != null)
             normalSources[virtualSlice] = new PaintNormalPipeline.Source
-                { Texture = texture, Slice = sourceSlice, MipOffset = destinationMatched ? 0 : OcbTextureUtils.GetMipMapOffset() };
+                { Texture = uncompressed != null ? uncompressed : texture, Slice = sourceSlice, MipOffset = destinationMatched ? 0 : OcbTextureUtils.GetMipMapOffset() };
         if (convertNormal)
         {
             using (new OcbTextureUtils.ResetQualitySettings())
@@ -712,14 +706,13 @@ internal static class CustomTexturesReload
                     }
                 }
                 MarkModified(banks, mosaic, channel);
-                if (channel == 1) PaintNormalSmoothing.Invalidate(mosaic.First, mosaic.Count);
                 if (normalRanges != null)
                 {
                     var sources = new PaintNormalPipeline.Source[PaintTextures.SliceCount];
                     for (int i = 0; i < mosaic.Count; i++)
                         sources[mosaic.First + i] = new PaintNormalPipeline.Source { Texture = normalInputs[i], Slice = 0 };
                     using (var plan = new PaintNormalSmoothing.Plan(sources, banks, banks[0], new List<Texture>()))
-                        PaintNormalRangeProcessor.EncodeImmediate(plan, mosaic);
+                        PaintNormalRangeProcessor.EncodeMosaic(plan, mosaic);
                 }
                 else
                 {

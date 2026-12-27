@@ -15,9 +15,10 @@ internal static class PaintNormalPipeline
     // Describe source slices and conversion policy
     // ####################################################################
 
-    internal enum SmoothingMode { Off, Immediate, Deferred }
+    // Gpu leaves the encoded data on the GPU; Cpu reads it back through the CPU.
+    public enum SmoothingMode { Off, Gpu, Cpu }
     internal enum SmoothingFilter { Gaussian, Bilateral }
-    internal static SmoothingMode Mode { get; set; } = SmoothingMode.Deferred;
+    public static SmoothingMode Mode { get; set; } = SmoothingMode.Gpu;
     internal static SmoothingFilter Filter { get; set; } = SmoothingFilter.Gaussian;
 
     private static readonly Dictionary<ComputeShader, Dictionary<string, int>> Kernels
@@ -55,6 +56,55 @@ internal static class PaintNormalPipeline
         internal int MipOffset;
         internal bool IsBC3 => Texture != null &&
             GraphicsFormatUtility.GetLinearFormat(Texture.graphicsFormat) == GraphicsFormat.RGBA_DXT5_UNorm;
+
+        /// <summary>Whether the source stores normals more precisely than BC3 or BC5.</summary>
+        public bool IsHighPrecision
+        {
+            get
+            {
+                TextureFormat format;
+                if (Texture is Texture2D texture) format = texture.format;
+                else if (Texture is Texture2DArray array) format = array.format;
+                else return false;
+                switch (format)
+                {
+                    case TextureFormat.RGB24:
+                    case TextureFormat.RGBA32:
+                    case TextureFormat.ARGB32:
+                    case TextureFormat.BGRA32:
+                    case TextureFormat.BC7:
+                    case TextureFormat.BC6H:
+                    case TextureFormat.RG16:
+                    case TextureFormat.RG32:
+                    case TextureFormat.RGB48:
+                    case TextureFormat.RGBA64:
+                    case TextureFormat.RGHalf:
+                    case TextureFormat.RGBAHalf:
+                    case TextureFormat.RGFloat:
+                    case TextureFormat.RGBAFloat:
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        }
+    }
+
+    /// <summary>Whether smoothing applies to a mosaic, which any BC3 tile decides for all of them.</summary>
+    public static bool NeedsSmoothing(Source[] sources, int first, int count)
+    {
+        if (Mode == SmoothingMode.Off) return false;
+        for (int i = first; i < first + count; i++)
+            if (sources[i].IsBC3) return true;
+        return false;
+    }
+
+    /// <summary>Whether any tile of a mosaic has more precision than BC3 or BC5.</summary>
+    public static bool HasHighPrecision(Source[] sources, int first, int count)
+    {
+        for (int i = first; i < first + count; i++)
+            if (sources[i].IsHighPrecision) return true;
+        return false;
     }
 
     // ####################################################################
@@ -75,8 +125,10 @@ internal static class PaintNormalPipeline
     /// <param name="original">The source atlas providing dimensions and texture settings.</param>
     /// <param name="sources">The ordered source texture slices to convert.</param>
     /// <param name="bankSize">The maximum number of slices in each output bank.</param>
+    /// <param name="overwritten">Slices a following synchronous pass writes, left unconverted here.</param>
     /// <returns>The converted BC5 texture-array banks.</returns>
-    internal static Texture2DArray[] Convert(Texture2DArray original, Source[] sources, int bankSize)
+    public static Texture2DArray[] Convert(Texture2DArray original, Source[] sources, int bankSize,
+        bool[] overwritten = null)
     {
         if (original == null) throw new ArgumentNullException(nameof(original));
         if (sources == null || sources.Length == 0)
@@ -106,6 +158,9 @@ internal static class PaintNormalPipeline
                 if (bank.mipmapCount != original.mipmapCount)
                     throw new InvalidOperationException("BC5 normal mip count does not match the source atlas.");
             }
+            var slices = new List<int>(sources.Length);
+            for (int i = 0; i < sources.Length; i++)
+                if (overwritten == null || !overwritten[i]) slices.Add(i);
             for (int mip = 0; mip < original.mipmapCount; mip++)
             {
                 int width = Math.Max(1, original.width >> mip);
@@ -113,9 +168,9 @@ internal static class PaintNormalPipeline
                 int blocksX = (width + 3) / 4, blocksY = (height + 3) / 4;
                 int blocksPerSlice = checked(blocksX * blocksY);
                 int batchSize = GetBatchSize(width, height);
-                for (int first = 0; first < sources.Length; first += batchSize)
+                for (int first = 0; first < slices.Count; first += batchSize)
                 {
-                    int count = Math.Min(batchSize, sources.Length - first);
+                    int count = Math.Min(batchSize, slices.Count - first);
                     var stages = new List<Texture2D>();
                     try
                     {
@@ -123,7 +178,7 @@ internal static class PaintNormalPipeline
                         {
                             for (int i = 0; i < count; i++)
                             {
-                                Source source = sources[first + i];
+                                Source source = sources[slices[first + i]];
                                 Texture texture = PrepareMip(source, mip, width, height,
                                     stages, out int sourceSlice, out int sourceMip);
                                 ComputeShader shader = PaintNormalBC5.Converter;
@@ -148,7 +203,7 @@ internal static class PaintNormalPipeline
                                 throw new InvalidOperationException("BC5 normal conversion readback returned an invalid data size.");
                             for (int i = 0; i < count; i++)
                             {
-                                int slice = first + i;
+                                int slice = slices[first + i];
                                 banks[slice / bankSize].SetPixelData(data.GetSubArray(i * bytesPerSlice, bytesPerSlice),
                                     mip, slice % bankSize);
                             }
@@ -163,7 +218,7 @@ internal static class PaintNormalPipeline
             foreach (Texture2DArray bank in banks) bank.Apply(false, true);
             timer.Stop();
             Log.Out("[OcbCustomTextures] BC5 initial conversion: {0} slices, {1} mips, {2} ms.",
-                sources.Length, original.mipmapCount, timer.ElapsedMilliseconds);
+                slices.Count, original.mipmapCount, timer.ElapsedMilliseconds);
             return banks;
         }
         catch
@@ -214,7 +269,8 @@ internal static class PaintNormalPipeline
             stageMip++;
         }
         var stage = new Texture2D(stageWidth, stageHeight, format, stageMip + 1,
-            stageMip > 0 ? TextureCreationFlags.MipChain : TextureCreationFlags.None);
+            TextureCreationFlags.IgnoreMipmapLimit |
+            (stageMip > 0 ? TextureCreationFlags.MipChain : TextureCreationFlags.None));
         stages.Add(stage);
         stage.Apply(false, true);
         Graphics.CopyTexture(texture, slice, sourceMip, stage, 0, stageMip);

@@ -31,8 +31,11 @@ mod](https://github.com/OCB7D2D/OcbMicroSplat).
 
 ### Unreleased
 
+- Prepare paint normals on the GPU during loading, showing the progress
+- Smooth whole paint mosaics when any of their normal sources is BC3
 - Keep the custom paints of prefabs when loading them in another world
 - Prefix log messages with the mod name
+- Replace the `deferred` and `immediate` smoothing settings with `gpu` and `cpu`
 - For modders: keep `ct grasshelper` running when an image cannot be decoded
 - For modders: `Utils/OcbTextureUtils.cs` can be copied into other mods
 

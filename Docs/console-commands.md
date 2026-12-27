@@ -17,8 +17,8 @@ directory; block-paint output includes albedo, normal, and Specular/MOER
 slices, with albedo files using the `.albedo.png` suffix. Dumps run
 incrementally and can cause brief frame drops. Only one dump can run at a time.
 Use `ct dump stop` to cancel it; files already written remain. A dump also
-stops if its atlas changes, for example during texture reload or deferred
-normal processing; wait for updates to finish and run it again. Progress and
+stops if its atlas changes, for example during texture reload; wait for the
+reload to finish and run it again. Progress and
 completion are reported in the log.
 
 ## Inspect UV mappings

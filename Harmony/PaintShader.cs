@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Xml.Linq;
@@ -559,7 +560,7 @@ internal static class PaintShader
     [HarmonyPatch(typeof(WorldGlobalFromXml), "Load")]
     private static class WorldGlobalFromXmlLoad
     {
-        private static void Prefix(XmlFile _xmlFile)
+        public static void Prefix(XmlFile _xmlFile, out XUiV_Label __state)
         {
             XElement root = _xmlFile != null && _xmlFile.XmlDoc != null
                 ? _xmlFile.XmlDoc.Root : null;
@@ -567,10 +568,61 @@ internal static class PaintShader
             WorldConfiguration = root == null ? null : new XElement(root);
             HasWorldConfiguration = true;
             PaintMosaicOverrides.Configure(root);
+            __state = null;
+            LocalPlayerUI ui = LocalPlayerUI.primaryUI;
+            if (PaintTextures.InitializationPending &&
+                !ThreadManager.IsInSyncCoroutine && ui != null && ui.xui != null &&
+                ui.windowManager != null && ui.windowManager.IsWindowOpen(XUiC_ProgressWindow.ID))
+            {
+                var window = ui.xui.FindWindowGroupByName(XUiC_ProgressWindow.ID);
+                var progress = window?.GetChildByType<XUiC_ProgressWindow>();
+                __state = progress?.GetChildById("lblProgress")?.ViewComponent as XUiV_Label;
+                if (__state != null) return;
+                Log.Warning("[OcbCustomTextures] Unable to display block paint normal loading status.");
+            }
             PaintTextures.CompletePendingInitialization();
         }
 
-        private static void Postfix() => ApplyIfReady();
+        public static void Postfix(ref IEnumerator __result, XUiV_Label __state)
+        {
+            if (__state == null) ApplyIfReady();
+            else __result = WithLoadingStatus(__result, __state);
+        }
+
+        public static IEnumerator WithLoadingStatus(IEnumerator original, XUiV_Label label)
+        {
+            string previous = label.Text;
+            int lineEnd = previous.IndexOf('\n');
+            // Animated ellipses rewrite label.Text and would defeat the ownership check.
+            string heading = (lineEnd >= 0 ? previous.Substring(0, lineEnd) : previous)
+                .Replace("...", "").Replace("\u2026", "");
+            string status = heading + "\nPreparing paint normals";
+            label.Text = status;
+            try
+            {
+                yield return null;
+                yield return null;
+                IEnumerator work = PaintTextures.CompletePendingInitialization((completed, total) =>
+                {
+                    if (label.Text != status) return;
+                    int percent = total == 0 ? 100 : (int)((long)completed * 100 / total);
+                    status = heading + "\nProcessing normals " + percent + "%";
+                    label.Text = status;
+                });
+                try { while (work.MoveNext()) yield return work.Current; }
+                finally { (work as System.IDisposable)?.Dispose(); }
+                ApplyIfReady();
+            }
+            finally
+            {
+                if (label.Text == status) label.Text = previous;
+            }
+            try
+            {
+                while (original.MoveNext()) yield return original.Current;
+            }
+            finally { (original as System.IDisposable)?.Dispose(); }
+        }
     }
 
     /// <summary>Rebinds the custom shader after atlas arrays reload and releases arrays no longer referenced.</summary>
