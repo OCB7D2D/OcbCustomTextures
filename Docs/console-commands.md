@@ -34,6 +34,10 @@ written remain. A dump also stops if its atlas changes, for example during
 texture reload; wait for the reload to finish and run it again. Progress is
 reported in the log every two seconds, followed by a message on completion.
 
+Block paints and other texture arrays are dumped at the size of the current
+texture quality; select full texture quality to get them at full size. Single 2D
+textures, such as the grass atlases, are always dumped at full size.
+
 ## Inspect UV mappings
 
 ```text
@@ -69,8 +73,8 @@ another `bundle?asset` path for the current graphics API.
 The custom shader cannot be disabled while multiple texture banks or BC5
 block-paint normals are active. A replacement bundle must support the
 texture-bank properties and variants in use, plus the required BC5 and
-normal-range properties when those features are enabled. See the [paint
-guide](paint-textures.md) before substituting a shader bundle.
+normal-range properties when those features are enabled. See the [shader
+guide](paint-shader.md) before substituting a shader bundle.
 
 ## Reload a block-paint texture mosaic
 
@@ -84,10 +88,10 @@ These commands require an active client world with the block-paint arrays
 loaded. `<id>` is a mapped numeric texture ID from `ct uvs opaque`; the command
 reloads or replaces the entire tile mosaic containing that ID.
 
-- `ct load texture <id>` reloads configured paint sources and world-global
-  mosaic overrides for that mosaic, including changed standalone files. If
-  loading fails, it attempts to restore the previous mosaic and reports any
-  restoration failure.
+- `ct load texture <id>` reloads configured paint sources for that mosaic,
+  including changed standalone files. It
+  checks the sources first and logs why one can't be used. If loading fails, it
+  attempts to restore the previous mosaic and reports any restoration failure.
 - `ct load texture <id> unload` releases the source bundles from the game’s
   cache without destroying textures already in use. Replace the bundle files,
   then run the first command to load them again.
@@ -115,10 +119,12 @@ This development helper watches three 512 × 512 files named
 `<image-base-path>.albedo.png`, `<image-base-path>.normal.png`, and
 `<image-base-path>.aost.png`, then rebuilds the grass atlases with them when
 one changes, which takes a few seconds. It needs a world with custom grass
-textures. The column and row are zero-based atlas grid coordinates; use `ct dump
-grass` to inspect the atlas. Run the command again to stop the watcher. This
-changes only the running game’s atlas and is intended for iteration, not as a
-substitute for shipping a configured texture pack.
+textures. The column and row are zero-based atlas grid coordinates, counted
+from the bottom left; use `ct dump grass` to inspect the atlas. Run the command
+again to stop the watcher; it also stops when you leave the world. If a rebuild
+fails, the reason is logged and the helper waits until one of its three images
+changes. This changes only the running game’s atlas and is intended for
+iteration, not as a substitute for shipping a configured texture pack.
 
 ## Related guides
 

@@ -4,7 +4,9 @@ OCB Custom Textures lets content packs add entries to the game’s shared grass
 and plant texture atlases. It does not include a pack of custom plants itself.
 See
 [OcbCustomTexturesPlants](https://github.com/OCB7D2D/OcbCustomTexturesPlants)
-for working examples.
+for working examples, like these flowers and crops:
+
+![Custom flowers, cabbages, tomatoes and wheat](../Screens/grass-plants.jpg)
 
 ## Add an atlas entry
 
@@ -31,9 +33,12 @@ assets in your pack. `Albedo` is required for every texture configuration;
 `Normal` and `AOST` are also required for grass. The old property names `Diffuse`
 and `Specular` are still accepted, but `Albedo` and `AOST` are preferred and take
 precedence if both are present. Versions before 1.1.0 only know `Specular` and
-reject grass entries that only have `AOST`.
+reject grass entries that only have `AOST`. Property names are case-sensitive.
 
 ## Prepare the three source images
+
+![Albedo, Normal and AOST map of a flower, and the three channels of the AOST
+map](../Screens/grass-source-textures.png)
 
 Each source image must be exactly 512 × 512 pixels. Export one Albedo, one
 Normal, and one AOST image per grass ID. The mod combines your entries with
@@ -43,12 +48,34 @@ property. Adding many entries increases atlas dimensions and memory use;
 loading fails with a diagnostic if the atlas exceeds the graphics device’s
 texture-size limit.
 
-Use a Normal texture that matches the game’s grass atlas convention. The
-AOST source feeds the game’s packed grass material texture, so follow the
-convention used by the original grass atlas. Unlike block-paint textures, grass
-sources are copied into the grass atlases and do not use the block-paint MOER
-packing or BC5 processing options described in the [paint
-guide](paint-textures.md).
+The Albedo needs an alpha channel, which cuts out the shape of the plant.
+
+Import the Normal map as a Unity Normal Map asset. The game’s own grass atlas
+stores Y gamma-encoded, so flat areas have a Y of about 0.75 instead of 0.5,
+while X stays at 0.5. Bundled textures are copied unchanged, so encode Y the
+same way to match them. The [live
+helper](console-commands.md#live-grass-texture-helper-mod-development) does
+this for its PNG file, which must be a regular Normal map.
+
+The AOST map packs the material into its RGB channels. Import it as linear,
+with sRGB disabled:
+
+| Channel | Data |
+| --- | --- |
+| Red | Specular |
+| Green | Ambient occlusion |
+| Blue | Translucency and smoothness |
+
+The game does not document this layout. It is based on the name of its shader
+property (`_Gloss_AO_SSS`) and the shader recreated for
+[OcbPrettyGrass](https://github.com/OCB7D2D/OcbPrettyGrass). The [plants sample
+pack](https://github.com/OCB7D2D/OcbCustomTexturesPlants) includes a Unity script
+that creates all three maps from a single image.
+
+Unlike block-paint textures, grass sources are copied into the grass atlases
+and do not use the block-paint [MOER
+packing](paint-texture-preparation.md#pack-the-moer-map) or [BC5
+processing](paint-normals.md).
 
 ## Use the texture in a block
 

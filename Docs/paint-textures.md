@@ -5,6 +5,25 @@ OCB Custom Textures. The core mod is a framework; install it alongside the
 paint pack that uses it. For a complete sample pack, see
 [OcbCustomTexturesPaints](https://github.com/OCB7D2D/OcbCustomTexturesPaints).
 
+New to texture modding? [How block paints work](block-paint-basics.md) explains the
+terms used here.
+
+- [Add a paint](#add-a-paint)
+- [Multi-tile paints](#multi-tile-paints)
+- [Other paint options](#other-paint-options)
+- [Replace a game texture](#replace-a-game-texture)
+
+More about block paints:
+
+- [Preparing block-paint textures](paint-texture-preparation.md): import
+  settings, bundle export, checking textures, and packing MOER maps.
+- [Normal conversion and smoothing](paint-normals.md): smoother reflections, and
+  how to tune them for all or single paints.
+- [Block-paint shader options](paint-shader.md): material properties, texture
+  banks, and memory use.
+- [Paint IDs, worlds and prefabs](paint-ids-and-prefabs.md): how paints are
+  saved, and what to do about problems with prefabs.
+
 ## Add a paint
 
 Add an `<opaque>` entry to `Config/painting.xml` in your pack. Use a stable,
@@ -27,13 +46,14 @@ named IDs should use a distinctive prefix.
 </configs>
 ```
 
-Replace `MyPaintPack` with your mod folder name and use the exact asset paths
-in your bundle. `Albedo` is required. `Normal` and `MOER` are recommended;
-if omitted, the game uses the core mod’s fallback textures. Standalone PNG file
-paths are also supported for paint channels, but bundling images is recommended
-for a distributable pack. The old property names `Diffuse` and `Specular` are
-still accepted, but `Albedo` and `MOER` are preferred and take precedence if
-both are present. Versions before 1.1.0 only know `Specular` and ignore `MOER`.
+Replace `MyPaintPack` with the `Name` in the `ModInfo.xml` of your mod, which can
+differ from its folder, and use the exact asset paths in your bundle. `Albedo` is
+required. `Normal` and `MOER` are recommended; if omitted, the game uses the core
+mod’s fallback textures. You can also [use image
+files](paint-texture-preparation.md#use-image-files) without a bundle. The old property names
+`Diffuse` and `Specular` are still accepted, but `Albedo` and `MOER` are
+preferred and take precedence if both are present. Versions before 1.1.0 only
+know `Specular` and ignore `MOER`. Property names are case-sensitive.
 
 A block can refer to the named paint in `Config/blocks.xml`:
 
@@ -43,20 +63,62 @@ A block can refer to the named paint in `Config/blocks.xml`:
 </block>
 ```
 
-To replace an existing atlas texture instead of adding a named paint, use its
-numeric texture ID as the `<opaque id>` (for example, `65` for the Plywood
-texture). Use `ct uvs opaque` to inspect atlas IDs; see the [console command
-guide](console-commands.md).
-
 ### Multi-tile paints
 
 At full quality, each tile is 512 × 512 pixels. A paint can span a rectangular
-grid of tiles for a larger, higher-resolution surface. Split each channel into
-one image per tile and list the assets in top-to-bottom, left-to-right order,
-separated by commas. Keep the number and order of entries the same in every
-channel. For a named paint with integer grid dimensions, the number of images
-must equal `w` × `h`. For four tiles, set `w="2" h="2"` and provide four
-Albedo, Normal, and MOER images:
+grid of tiles for a larger, higher-resolution surface. Set the size of the grid
+with `w` and `h`. You can then give each channel in one of these ways, and use
+a different one for each channel:
+
+| Source | Example | Best for |
+| --- | --- | --- |
+| One large image | `assets/lava.png` | The least work. |
+| Texture array | `assets/lava.png` or `assets/lava.png[4]` | Several paints in one image, or grids like 3 × 2. |
+| One image per tile | `assets/a.png,assets/b.png,…` | Existing tiles, or tiles in another order. |
+| One color | `512:512:0.1:1:0:0.85` | Flat maps, see [uniform maps](paint-texture-preparation.md#generate-a-uniform-map-experimental). |
+
+In a bundle, all of them look the same. They also use the same video memory once
+the world is loaded, but differ in loading time. This is the time to prepare 2 × 2
+tiles with all three channels, measured on a fast PC:
+
+| Source | One paint | 100 paints (estimated) | When to use |
+| --- | --- | --- | --- |
+| Texture array in a bundle | 1 ms | 0.1 s | **Preferred for final paint packs**, above all with many paints. |
+| One image per tile in a bundle | 2 ms | 0.2 s | Fine for final packs, if you already have single tiles. |
+| One large image in a bundle | 4 ms | 0.4 s | Easiest to set up, fine for small packs and while you still change the textures. |
+| PNG files, large or one per tile | 160 ms | 16 s | Only for quick tests without Unity, not for final packs. |
+
+Arrays and single tiles are copied directly, while a large image has to be cut
+first, which also needs some video memory during loading. [Image
+files](paint-texture-preparation.md#use-image-files) have to be decoded and
+compressed on every world load.
+
+The large image and the forms with a single entry need version 1.1.0 of this mod.
+Older versions need a list with one entry per tile.
+
+#### One large image
+
+For 2 × 2 tiles, use images with 1024 × 1024 pixels:
+
+```xml
+<opaque id="my_pack_lava" w="2" h="2">
+	<property name="Albedo" value="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/lava.png"/>
+	<property name="Normal" value="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/lava_n.png"/>
+	<property name="MOER" value="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/lava_m.png"/>
+</opaque>
+```
+
+Only `w` and `h` decide if an image is cut, not its size. Import it like a [single
+texture](paint-texture-preparation.md), but set **Max Size** to the size of the
+whole image. The tiles are copied as they are, without compressing them again.
+
+Each side must be 512, 1024, 2048 or 4096 pixels long, as Unity can't compress
+other sizes with mips. Use a texture array for a grid like 3 × 2.
+
+#### One image per tile
+
+List the images in top-to-bottom, left-to-right order, separated by commas. The
+number of images must equal `w` × `h`:
 
 ```xml
 <opaque id="my_pack_large_stone" w="2" h="2">
@@ -65,6 +127,36 @@ Albedo, Normal, and MOER images:
 	<property name="MOER" value="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/stone_m00.png,assets/stone_m01.png,assets/stone_m10.png,assets/stone_m11.png"/>
 </opaque>
 ```
+
+![Splitting a surface into four tiles, numbered in the order they are
+listed](../Screens/paint-tile-order.png)
+
+#### Texture array
+
+Unity can also split a large image. Change its import settings:
+
+- Set **Texture Shape** to **2D Array**, with 2 **Columns** and 2 **Rows**.
+- Set **Max Size** to 512 or more. It applies to each tile, not to the whole
+  image, so 512 does not scale down a 1024 × 1024 image with four tiles.
+- Use the same formats as for [single textures](paint-texture-preparation.md).
+
+These are the settings for Albedo (left), Normal (middle) and MOER maps (right).
+The Normal map uses the platform override to select BC5. The preview shows the
+size of each tile, the number of slices and the format:
+
+![Texture array settings for Albedo, Normal and MOER
+maps](../Screens/unity-texture-array-settings.png)
+
+The image becomes a texture array, which you use like a [large
+image](#one-large-image). Unity counts its tiles from 0 in the same
+top-to-bottom, left-to-right order.
+
+One texture array can hold the tiles of several paints. Add the number of the
+first tile in brackets: if it has eight tiles, a second 2 × 2 paint can use
+`assets/lava.png[4]` for tiles 4 to 7. To use tiles in another order, list each
+one, like `assets/lava.png[2],assets/lava.png[0],…`.
+
+#### Grid size
 
 `x` and `y` offset the UV rectangle; `w` and `h` set its width and height. They
 default to `0`, `0`, `1`, and `1`. `blockw` and `blockh` are positive integer
@@ -81,311 +173,67 @@ and placement:
 - `Hidden`: hide the paint from normal selection; this does not hide it in
   the editor or Creative Mode.
 - `Group` and `SortIndex`: organize and order the paint in the UI.
-- `GlobalUV`: control whether the texture follows the block’s local UV
-  orientation.
-- `SwitchUV`: swap the U and V axes when the game maps the texture.
+- `GlobalUV`: line up the texture with the world instead of the block; defaults
+  to `false`. See [below](#align-textures-with-the-world).
+- `SwitchUV`: accepted, but has no effect in the current game version.
 
-The framework supports block-paint IDs from 1 through 1023; ID 0 remains
-reserved for unpainted faces. Named custom paint IDs are persisted per world
-and synchronized with joining clients, so keep each name stable. Prefab exports
-also contain a `.paints.nim` sidecar that maps numeric paint IDs to those stable
-names; loading the prefab re-maps custom paints to the destination world or
-prefab-editor mapping. If no ID is left for a paint, the log names it, its faces
-are unpainted, and the prefab can't be saved, so the paint isn't lost. The prefab
-editor also refuses to load a prefab with a damaged sidecar. The prefab editor
-and prefab playtesting share their own persistent mapping in `Saves/Empty/PrefabEditor/paintmappings.nim`. Removed
-paints keep their ID reserved and render with a generated red prohibition symbol
-rather than having
-that ID silently reassigned. High IDs also work with `ImposterExchange` texture
-overrides in prefab and runtime imposter generation. Prefab files store numeric
-paint IDs without the world mapping, so verify IDs or repaint affected faces
-when moving prefabs between worlds. Existing world paint data retains its
-original encoding until changed. If a world or editor has no
-`paintmappings.nim` mapping file, current paint definitions seed it;
-assignments that were already lost before migration cannot be reconstructed.
-Local mapping files are replaced atomically; managed save storage uses a staged
-copy because it does not expose atomic replacement. An interrupted mapping save
-may leave `paintmappings.nim.tmp`; preserve it and any `.bak` file during
-recovery, then remove the `.tmp` file before retrying. Back up the world before
-changing old paint definitions. If a save reports missing extended-paint data,
-restore the affected chunk from a backup.
+The paint menu shows the name, group and cost of the selected paint:
 
-Prefab-editor saves and browser property saves are staged before replacing
-files. Recovery directories named `.ocb-prefab-save-*` are excluded from prefab
-searches. An unfinished transaction blocks loading or saving its prefab; the
-log identifies the directory. Preserve that directory and the prefab files
-before recovery. If `.ocb-status` contains `committed`, the new files were
-installed; if it contains `rolled-back`, the originals were restored. Without
-either status, a complete `.ocb-manifest` (or `manifest.xml` in older journals)
-lists each destination and whether it `existed` before the save. A journal
-manifest has a `prefab-save` root and a `target` matching the prefab name; do
-not mistake the prefab's own XML for a manifest. Restore each existing file
-from its matching `.ocb-backup`, and remove each listed destination that did
-not previously exist; then move the recovery directory out of the prefab tree
-before retrying. If the manifest is missing or incomplete, promotion had not
-started for journaled saves; verify the originals before moving the directory.
-Older recovery directories without an `.ocb-intent` marker have no reliable
-transaction state and require manual inspection. Keep separate backups:
-recovery files do not guarantee protection against storage failure or power
-loss. Commands that replace or clear the current prefab refuse to discard
-unsaved edits; save them first or use the editor's save/discard prompt.
-Imposter generation requires the current prefab to be saved or its edits
-discarded first; selecting “Don't Save” in the imposter prompt does not discard
-them. Interrupted generation and console conversion or simplification may leave
-simplified blocks in the editor; these are marked unsaved and should be
-reviewed before saving. Reloading discards unsaved edits. External XML changes
-to the loaded prefab are not applied while it has unsaved edits; save or
-discard those edits before changing its XML externally.
+![Paint menu with a custom paint selected](../Screens/paint-menu.jpg)
 
-## Texture preparation
+### Align textures with the world
 
-The game copies textures into block-paint `Texture2DArray` banks. Each source
-tile must match the corresponding vanilla array’s dimensions and mip levels at
-full quality (normally 512 × 512). Match filtering, wrapping, anisotropy, and
-mip bias as well. The in-game texture-quality setting selects existing mip
-levels; it does not create new source files.
-
-| Channel | Recommended format | Important details |
-| --- | --- | --- |
-| Albedo | DXT1 / BC1 | Opaque RGB; no alpha channel. |
-| Normal | BC5 | X in red and Y in green, imported as linear. Needs the BC5 conversion of this mod, see [below](#normal-conversion-and-smoothing); without it only BC3 works. The vanilla DXTnm / BC3 format (Y in green, X in alpha) always works, but stores Y less precisely at the same size. Other sampleable formats can be used when X is red multiplied by alpha and Y is green. |
-| MOER | DXT5 / BC3 | Four channels; see the packing guide below. |
-
-Unity may choose DXT1 for a MOER image with fully opaque alpha, but the
-game expects DXT5/BC3. Set the compression format explicitly or use a nearly
-opaque roughness value such as 254. Disable albedo transparency when the
-texture has no alpha. Use [AssetStudio](https://github.com/Perfare/AssetStudio)
-to inspect the formats in the exported bundle; incorrect formats can cause copy
-errors or visual artifacts.
-
-![Unity texture settings](../Screens/unity-paint-texture-settings.png)
-
-![Overrule MOER export
-settings](../Screens/unity-export-overrule-moer.png)
-
-![AssetStudio paint albedo](../Screens/asset-studio-paint-albedo.png)
-
-![AssetStudio paint normal](../Screens/asset-studio-paint-normal.png)
-
-### Check your textures
-
-A texture that can't be used does not stop the world from loading. The log names
-the paint, the texture and the reason, for example a wrong size or format. The
-paint then shows the missing-paint symbol for its Albedo, or a default Normal or
-MOER map. Replaced game textures keep their original instead. Only damaged
-image files still stop the world from loading.
-
-To also report textures that work, but could be better, add this while you are
-developing a pack:
+By default, a texture uses the UVs of the block shape and turns with the block.
+That suits textures that should follow the block, like planks or trims. Set
+`GlobalUV` to `true` for textures that should look like one surface, like
+concrete, plaster or rock:
 
 ```xml
-<configs>
-	<append xpath="/paints">
-		<trace-textures value="true"/>
-	</append>
-</configs>
+<property name="GlobalUV" value="true"/>
 ```
 
-Each world load then logs one warning per problem and bundle, with the number of
-affected textures and some examples. It reports image files and their size,
-textures that only fit the current texture quality, Read/Write enabled, a wrong
-color space, and normal maps in a less precise format than BC5.
+The texture then depends on the position in the world, and continues across
+blocks however they are rotated. Both walls here use the same rotated blocks,
+with `GlobalUV` off (left) and on (right):
 
-### Pack the MOER map
+![Lava paint on rotated blocks with GlobalUV off and
+on](../Screens/paint-global-uv.jpg)
 
-The `MOER` property (formerly `Specular`) takes a packed material map, named
-after the values in its RGBA channels:
+- The texture is projected along the main axis closest to each surface, so it can
+  look stretched on slopes.
+- Multi-tile paints work with both settings. With `GlobalUV` off, their tiles only
+  line up between blocks with the same rotation.
+- A block can overrule the paint with its `UseGlobalUV` property in `blocks.xml`,
+  set to `Local` or `Global`.
+- The debug panel “Focused Block” shows `G` or `L` for the block you look at.
 
-| Channel | Data |
-| --- | --- |
-| Red | Metallic |
-| Green | Ambient occlusion |
-| Blue | Emission |
-| Alpha | Roughness |
+## Replace a game texture
 
-Use DXT5/BC3 and sRGB. The blue channel modulates the Albedo for emission;
-there is no separate emission texture, so combine any emissive color with the
-Albedo. A missing MOER map uses the default fallback. Most materials need
-some ambient occlusion; an all-black map may look too dark.
-
-![Texture Channel Packer options](../Screens/unity-channel-packer-01.png)
-
-You can create the packed map in an image editor or use the [Unity Texture
-Channel Packer](https://github.com/OCB7D2D/UnityTextureChannelPacker).
-
-### Generate a uniform map (experimental)
-
-For quick testing, a texture property can use
-`width:height:red:green:blue:alpha` instead of an image path. For example,
-`512:512:0:0:0:1` creates an opaque black MOER map, while
-`512:512:0.05:0.8:0:0.975` creates a dull surface. This is a runtime
-convenience, not recommended for production packs; generate and bundle the map
-instead. Generated normal maps use linear color space, while Albedo and
-MOER maps use sRGB.
-
-## Override an existing paint mosaic
-
-To replace one or more channels of an existing block-paint texture, add an
-`<opaque-texture>` entry to `Config/worldglobal.xml`. Its `id` is the atlas
-texture ID shown by `ct uvs opaque`; use `slice` instead to select the mosaic’s
-first array slice. Each supplied channel is one complete image containing the
-mosaic’s square tiles in row-major order. Unspecified channels keep their
-current textures, and duplicate definitions for one channel are errors.
+To replace a texture of the game instead of adding a paint, use its numeric
+texture ID as the `<opaque id>`. `ct uvs opaque` lists all IDs, see the [console
+command guide](console-commands.md). This replaces the plywood texture:
 
 ```xml
-<configs>
-	<append xpath="/worldglobal">
-		<opaque-texture id="65"
-			albedo="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/plywood_albedo.png"
-			normal="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/plywood_normal.png"
-			moer="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/plywood_moer.png"/>
-	</append>
-</configs>
+<opaque id="525">
+	<property name="Albedo" value="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/plywood.png"/>
+	<property name="Normal" value="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/plywood_n.png"/>
+</opaque>
 ```
 
-The legacy attributes `diffuse` and `specular` are also accepted. Bundle
-textures and standalone images can be used. For normal overrides, import the
-image as a linear default texture with X in red and Y in green (not as a Unity
-Normal Map asset). Albedo and MOER sources should be sRGB. Height overrides are
-not supported. Reload the world after changing override XML; image conversion
-and compression happen on the main thread and can delay loading. Overrides are
-reapplied when texture quality changes and take precedence over configured
-`<opaque>` sources for channels they specify.
+- Channels you leave out keep the texture of the game, so you can also replace
+  only the `Normal` or `MOER` map. Before version 1.1.0, `Albedo` was required and
+  other missing channels got a flat default.
+- The number of tiles is fixed, so you don't need `w` and `h`. `ct uvs opaque`
+  shows it as `w` and `h`: `525` is a single tile, but many game textures use
+  2 × 2 tiles. You can give them in [the same ways](#multi-tile-paints) as for
+  your own paints, for example as one image with 1024 × 1024 pixels.
+- With an unknown ID, a wrong size or too many tiles, the log shows an error and
+  the original texture stays.
 
-## Advanced shader and normal options
-
-The custom block-paint shader preserves the game’s damage overlay, lighting,
-and texture projection, and filters across mosaic tile boundaries. It is
-enabled by default. Configure numeric float or range properties on
-`<opaque-texture-shader>` in `Config/worldglobal.xml`:
-
-```xml
-<configs>
-	<append xpath="/worldglobal/opaque-texture-shader">
-		<property name="_Metallic" value="0.5"/>
-		<property name="_Glossiness" value="0.8"/>
-	</append>
-</configs>
-```
-
-Use exact, underscore-prefixed shader property names and finite numbers with
-`.` as the decimal separator. Only float and range properties are supported.
-These values affect near and distant block-paint materials, not individual
-paints. Removing an override or disabling the custom shader restores the
-previous material values.
-
-The custom shader is required when the mod allocates multiple texture banks or
-converts normals to BC5. The mod can allocate up to four banks when the
-graphics device’s slice limit is reached (often 2,048 slices per bank).
-Additional banks and larger paint IDs consume more GPU memory; the mod logs
-estimated array memory at load time. For scale, one full 2,048-slice bank at
-512 × 512 with BC1 Albedo and BC3 Normal and MOER maps uses about 1.67 GiB.
-Four full banks use about 6.67 GiB. These estimates exclude temporary
-allocations and other textures. The shader cannot be disabled while multiple
-banks or BC5 normals are active.
-
-Shader settings from world-global configuration are applied before paint banks
-are built. Disabling the shader there prevents BC5 conversion, but loading
-fails if multiple banks are required.
-
-### Normal conversion and smoothing
-
-BC3 compression leaves blocky steps in shallow normals, which show up in
-reflections on glossy paints. This is the edge of a sun reflection on polished
-marble with smoothing off (left) and with the settings of the mod (right):
-
-![Reflection on marble without and with
-smoothing](../Screens/paint-normal-smoothing.png)
-
-When supported by the graphics API and shader bundle, normal maps are converted
-to BC5. BC5 uses the same 16 bytes per 4 × 4 block as BC3, but preserves the
-two normal components separately. Conversion cannot recover details already
-lost in a BC3 source. With smoothing enabled, a mosaic containing at least
-one BC3 source is smoothed as a whole, including its tiles in other formats.
-Mosaics without BC3 sources are not smoothed.
-
-Range remapping stretches each mosaic's normal values over the full BC5
-range. With smoothing enabled it applies to every mosaic. With smoothing off
-it applies only to mosaics that have `NormalBlur` or `NormalStrength`, or a
-source more precise than BC3 and BC5, such as a PNG file or an uncompressed
-or BC7 bundle texture.
-
-Configure the global conversion/smoothing behavior in `Config/painting.xml`. The
-mod comes with these settings:
-
-```xml
-<configs>
-	<prepend xpath="/paints">
-		<normal-smoothing value="gpu" filter="bilateral" strength="0.8" radius="5"/>
-	</prepend>
-</configs>
-```
-
-`value` selects whether normals are smoothed and how the data is processed:
-
-| Value | Smoothing | Processing |
-| --- | --- | --- |
-| `gpu` (default) | On | Encoded on the GPU and copied there directly |
-| `cpu` | On | Encoded on the GPU and read back through the CPU |
-| `off` | Off | Same path as `gpu` |
-
-All three finish before loading continues. Use `cpu` to rule out the
-direct GPU copy when troubleshooting. `gpu` falls back to it where the
-graphics device cannot copy the blocks directly, including on Metal.
-
-Without a `filter`, `gaussian` is used; `bilateral` preserves edges better but
-uses more GPU work and requires the updated shader bundle. Two optional
-attributes tune the filter:
-
-| Attribute | Values | Meaning |
-| --- | --- | --- |
-| `strength` | `0` to `1`, `0.5` if omitted | How much of the smoothed normal is mixed in. The rest stays unfiltered, so low values leave the blocks visible. |
-| `radius` | `1` to `8`; if omitted, `1` for `gaussian` and `3` for `bilateral` | Pixels read in each direction: `1` covers 3 × 3 pixels, `3` covers 7 × 7 and `8` covers 17 × 17. |
-
-High values also remove very fine relief, such as the grain of plaster; lower
-them to keep it. Prefer `bilateral` for high values, as `gaussian` blurs edges
-like brick joints too. To smooth only a few paints more strongly, use
-`NormalBlur` instead, see below.
-
-The same reflection with other filters, strengths and radii:
-
-![Reflection on marble with eleven smoothing
-settings](../Screens/paint-normal-smoothing-options.png)
-
-The world loading screen shows normal preparation and mosaic processing
-progress. In-game texture quality changes repeat the processing before the reload
-returns, and a final log message reports the overall duration after all texture
-arrays have reloaded. If required hardware or shader support is unavailable, the original
-format is kept and a warning is logged.
-
-A custom paint can request additional normal treatment:
-
-```xml
-<configs>
-	<append xpath="/paints/opaque[@id='my_pack_cedar']">
-		<property name="NormalBlur" value="4"/>
-		<property name="NormalStrength" value="0.75"/>
-		<property name="NormalMipFloor" value="2"/>
-	</append>
-</configs>
-```
-
-`NormalBlur` is the Gaussian standard deviation in pixels at 512-pixel quality,
-from 0 to 32 (default 0); it scales with texture quality. `NormalStrength`
-ranges from 0 to 1 (default 1) and scales normal variation around the mosaic’s
-average direction: zero flattens the mosaic, while one preserves its full
-variation. `NormalMipFloor` ranges from 0 to 32 (default 0); it softens normal
-detail by clamping the minimum mip level and is limited to available mips. A
-mip floor changes shader filtering but does not run BC5 processing. Treatments
-are optional, operate on a whole mosaic, and require the current
-shader/converter bundle. A missing required converter is reported rather than
-silently applying a partial treatment.
-
-You can also configure `NormalBlur` and `NormalStrength` on an existing numeric
-`<opaque id="65">` entry, or use the supported `<opaque-normal-treatment>`
-form. Each mosaic may have only one treatment. Glossy-metal reflections have an
-independent shader control: set `_OcbGlossyNormalMipFloor` to `2` to soften
-near-mirror reflections; `0` keeps their original sharpness.
+Version 1.1.0 removed the `<opaque-texture>` element in `Config/worldglobal.xml`.
+Move its images to an `<opaque>` element with the same `id`. If it used `slice`,
+look up the ID with `ct uvs opaque`, which shows the slice as `index`. Bundle
+images now need the [formats](paint-texture-preparation.md) of other paints.
 
 ## Further reading
 

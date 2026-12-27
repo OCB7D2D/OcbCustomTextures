@@ -4,6 +4,16 @@ OCB Custom Textures is a framework mod that lets other mods add custom
 block-paint and grass/plant textures. The core mod provides the runtime
 support; content packs provide their own images and XML configuration.
 
+![Custom lava paint by day and glowing at night](Screens/paint-lava-day-night.jpg)
+
+![Custom flowers and crops](Screens/grass-plants.jpg)
+
+It also removes blocky reflections on glossy paints, see [normal
+smoothing](Docs/paint-normals.md):
+
+![Reflection on marble without and with
+smoothing](Screens/paint-normal-smoothing.png)
+
 ## Install
 
 Download from [Nexus Mods](https://www.nexusmods.com/7daystodie/mods/2788) or
@@ -14,6 +24,7 @@ source repository is intended for modders.
 ## Documentation
 
 - [Documentation index](Docs/README.md)
+- [How block paints work](Docs/block-paint-basics.md)
 - [Custom block-paint textures](Docs/paint-textures.md)
 - [Custom grass and plant textures](Docs/grass-textures.md)
 - [Console commands](Docs/console-commands.md)
@@ -29,7 +40,7 @@ mod](https://github.com/OCB7D2D/OcbMicroSplat).
 [![GitHub Actions build status](https://github.com/OCB7D2D/OcbCustomTextures/actions/workflows/ci.yml/badge.svg)](https://github.com/OCB7D2D/OcbCustomTextures/actions/workflows/ci.yml)
 ## Changelog
 
-### Unreleased
+### Version 1.1.0
 
 - Prepare paint normals on the GPU during loading, showing the progress
 - Smooth whole paint mosaics when any of their normal sources is BC3
@@ -56,7 +67,8 @@ mod](https://github.com/OCB7D2D/OcbMicroSplat).
 - For modders: use `@modfolder` for every image file in a list
 - Fix blurry image files at reduced quality and worlds not loading with some of them
 - Prefix log messages with the mod name
-- Replace the `deferred` and `immediate` smoothing settings with `gpu` and `cpu`
+- Replace the `deferred` and `immediate` smoothing settings with `gpu` and `cpu`,
+  the old values select `gpu` and log a warning
 - For modders: keep `ct grasshelper` running when an image cannot be decoded
 - For modders: `ct grasshelper` rebuilds the grass atlases when an image changes
 - For modders: `Utils/OcbTextureUtils.cs` can be copied into other mods
