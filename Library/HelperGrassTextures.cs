@@ -23,7 +23,7 @@ public class HelperGrassTextures
                     Log.Out("[OcbCustomTextures] Grass helper resumed for {0}", path);
                 lastError = null;
             }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
+            catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException ||
                 ex is ArgumentException || ex is InvalidOperationException ||
                 ex is NotSupportedException || ex is UnityException)
             {
