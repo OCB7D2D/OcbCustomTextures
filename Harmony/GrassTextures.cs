@@ -212,6 +212,34 @@ public static class GrassTextures
     // ####################################################################
     // ####################################################################
 
+    // Extra tiles for `ct grasshelper`, set while it is running
+    public static Action<Texture2D, Texture2D, Texture2D> HelperPatch;
+
+    public static bool HasCustomAtlas(MeshDescription grass)
+        => !GameManager.IsDedicatedServer && HasRetainedGrassTextures(grass);
+
+    // Create the installed atlases again from their source files. Keeps the UV
+    // mappings, which loaded blocks already refer to.
+    public static void Rebuild()
+    {
+        MeshDescription[] meshes = MeshDescription.meshes;
+        MeshDescription grass = meshes != null && meshes.Length > MeshDescription.MESH_GRASS
+            ? meshes[MeshDescription.MESH_GRASS] : null;
+        if (!HasCustomAtlas(grass) || CustomGrass.Count == 0) return;
+        try
+        {
+            pendingGrassAtlas = grass.textureAtlas;
+            pendingGrassMappings = grass.textureAtlas.uvMapping;
+            ExecuteGrassPatching(grass);
+        }
+        catch (Exception ex)
+        {
+            pendingGrassAtlas = null;
+            pendingGrassMappings = null;
+            Log.Error("[OcbCustomTextures] Could not rebuild the grass atlases: {0}", ex);
+        }
+    }
+
     /// <summary>Creates and installs the packed grass channel textures on clients once the game's atlas is ready.</summary>
     public static void ExecuteGrassPatching(MeshDescription grass)
     {
@@ -341,6 +369,8 @@ public static class GrassTextures
             }
         }
 
+        HelperPatch?.Invoke(albedo, normal, aost);
+
         // Apply CPU changes
         // Generate MipMaps
         albedo.Apply(true);
@@ -351,16 +381,12 @@ public static class GrassTextures
         albedo.Compress(true);
         normal.Compress(true);
         aost.Compress(true);
-        albedo.Apply(false, false);
-        normal.Apply(false, false);
-        aost.Apply(false, false);
 
-        // Release CPU side of memory
-        // Only GPU needed from here on
-        // Breaks in-game quality change!
-        // albedo.Apply(false, true);
-        // normal.Apply(false, true);
-        // aost.Apply(false, true);
+        // Upload and free the CPU side memory. The atlases follow the texture
+        // quality, so `Rebuild` creates them again when that changes.
+        albedo.Apply(false, true);
+        normal.Apply(false, true);
+        aost.Apply(false, true);
 
         // OcbTextureDumper.DumpTexure("exports/patched_grass.png", albedo);
         // OcbTextureDumper.DumpTexure("exports/patched_grass_n.png", normal);

@@ -208,8 +208,8 @@ public static partial class OcbTextureUtils
             array.mipmapCount);
         try
         {
-            // Keep readable state same as original
-            if (!array.isReadable) copy.Apply(false, true);
+            // Only the GPU copy is ever used
+            copy.Apply(false, true);
             copy.filterMode = array.filterMode;
             copy.wrapModeU = array.wrapModeU;
             copy.wrapModeV = array.wrapModeV;
@@ -218,19 +218,8 @@ public static partial class OcbTextureUtils
             copy.mipMapBias = array.mipMapBias;
             if (!copy.name.StartsWith("extended_", StringComparison.Ordinal))
                 copy.name = "extended_" + array.name;
-            // Copy readable arrays before patches can modify the new array.
-            if (array.isReadable)
-            {
-                for (int i = 0; i < array.depth; i++)
-                    for (int mip = 0; mip < array.mipmapCount; mip++)
-                        copy.SetPixelData(array.GetPixelData<byte>(mip, i), mip, i);
-                copy.Apply(false, false);
-            }
-            else
-            {
-                for (int i = 0; i < array.depth; i++)
-                    cmd.CopyTexture(array, i, copy, i);
-            }
+            for (int i = 0; i < array.depth; i++)
+                cmd.CopyTexture(array, i, copy, i);
             // Optionally destroy the original object
             if (destroy) UnityEngine.Object.Destroy(array);
             // Return the copy

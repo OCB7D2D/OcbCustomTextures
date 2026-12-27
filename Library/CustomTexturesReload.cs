@@ -429,7 +429,6 @@ internal static class CustomTexturesReload
             Log.Out("[OcbCustomTextures] Replace the released bundles, then run ct load texture {0}.", id);
             return;
         }
-        TextureAssetUrl.ClearDiskCache();
         RunMosaicTransaction(mesh.textureAtlas, new[] { mosaic }, () =>
         {
             PaintNormalSmoothing.Plan smoothing = null;
@@ -664,7 +663,7 @@ internal static class CustomTexturesReload
                 if (channel == 1 && GraphicsFormatUtility.IsSRGBFormat(image.graphicsFormat))
                     throw new InvalidOperationException("Block paint mosaic normal source must be imported as linear: " + asset.Assets[0]);
             }
-            else image = asset.LoadTexture2D(channel == 1);
+            else image = asset.LoadTexture2D(channel == 1, 0, false);
             if (image.width % mosaic.Width != 0 || image.height % mosaic.Height != 0 ||
                 image.width / mosaic.Width != image.height / mosaic.Height)
                 throw new ArgumentException(string.Format("Block paint mosaic image must contain a {0}x{1} grid of square tiles.", mosaic.Width, mosaic.Height));

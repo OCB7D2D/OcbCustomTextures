@@ -163,7 +163,7 @@ public static partial class OcbTextureUtils
         string asset = source.Assets[index];
         if (Regex.Match(asset, @"^[0-9.:]+$").Success)
             return LoadTexture(string.Empty, asset, linear, out idx);
-        return source.LoadTexture2D(linear, index);
+        return source.LoadTexture2D(linear, index, false);
     }
 
     // ####################################################################

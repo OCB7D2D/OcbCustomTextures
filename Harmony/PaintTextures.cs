@@ -638,7 +638,6 @@ public static class PaintTextures
             paintGeneration++;
             PaintMosaicOverrides.Reset();
             PaintNormalTreatment.Reset();
-            TextureAssetUrl.ClearDiskCache();
             PaintNormalPipeline.ClearKernelCache();
             PaintNormalRanges.Clear(lastNormalBank);
             OcbCustomTextures.ClearTexturePropertyCache();
@@ -968,6 +967,8 @@ public static class PaintTextures
             var timer = System.Diagnostics.Stopwatch.StartNew();
             try { while (original.MoveNext()) yield return original.Current; }
             finally { (original as IDisposable)?.Dispose(); }
+            // The grass atlases have no CPU copy to reload other mips from
+            GrassTextures.Rebuild();
             timer.Stop();
             Log.Out("[OcbCustomTextures] Texture reload finished in {0:F2} seconds overall.", timer.Elapsed.TotalSeconds);
         }
@@ -1300,7 +1301,7 @@ public static class PaintTextures
                 array.wrapModeW = banks[0].wrapModeW;
                 array.anisoLevel = banks[0].anisoLevel;
                 array.mipMapBias = banks[0].mipMapBias;
-                if (!texture.isReadable) array.Apply(false, true);
+                array.Apply(false, true);
             }
             foreach (TextureConfig cfg in PaintConfigs.Values)
                 for (int i = 0; i < cfg.Length; i++)

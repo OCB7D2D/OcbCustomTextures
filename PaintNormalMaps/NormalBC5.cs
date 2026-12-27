@@ -83,7 +83,7 @@ internal static class PaintNormalBC5
                 for (int mip = 0; mip < input.mipmapCount; mip++)
                     for (int first = 0; first < input.depth; first += BatchSize)
                         Encode(input, first, Math.Min(BatchSize, input.depth - first), mip, output, first, mip);
-                output.Apply(false, !input.isReadable);
+                output.Apply(false, true);
             }
             return result;
         }

@@ -114,19 +114,29 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
     public static IEnumerator RunDump(MeshDescription mesh, string name, GameManager owner,
         int id, string channel)
     {
+        // Our grass atlases only hold the mips of the current texture quality,
+        // so they are built again at full quality for the dump, and back after
         OcbTextureUtils.FullTextureQuality quality = null;
-        TextureAtlas atlas = mesh.textureAtlas;
-        Texture albedo = atlas.diffuseTexture;
-        Texture normal = atlas.normalTexture;
-        Texture specular = atlas.specularTexture;
-        TextureAtlasTerrain terrain = atlas as TextureAtlasTerrain;
-        Texture2D[] terrainAlbedo = terrain?.diffuse;
-        Texture2D[] terrainNormal = terrain?.normal;
-        Texture2D[] terrainSpecular = terrain?.specular;
+        bool rebuiltGrass = false;
         TextureDumpPipeline dump = null;
         float nextReport = 0;
         try
         {
+            // Inside the try, so the finally restores the quality if this throws
+            if (QualitySettings.globalTextureMipmapLimit > 0 && GrassTextures.HasCustomAtlas(mesh) && name == "grass")
+            {
+                quality = new OcbTextureUtils.FullTextureQuality();
+                rebuiltGrass = true;
+                GrassTextures.Rebuild();
+            }
+            TextureAtlas atlas = mesh.textureAtlas;
+            Texture albedo = atlas.diffuseTexture;
+            Texture normal = atlas.normalTexture;
+            Texture specular = atlas.specularTexture;
+            TextureAtlasTerrain terrain = atlas as TextureAtlasTerrain;
+            Texture2D[] terrainAlbedo = terrain?.diffuse;
+            Texture2D[] terrainNormal = terrain?.normal;
+            Texture2D[] terrainSpecular = terrain?.specular;
             bool paint = name == "opaque";
             string label = paint ? "block paint" : name;
             Texture2DArray[][] banks;
@@ -230,6 +240,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         {
             dump?.Stop();
             quality?.Dispose();
+            if (rebuiltGrass) GrassTextures.Rebuild();
             if (ReferenceEquals(DumpOwner, owner))
             {
                 DumpRunning = false;
@@ -367,6 +378,22 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
 
     public static Coroutine GrassHelperRunner = null;
     public static GameManager GrassHelperOwner = null;
+
+    public static void StopGrassHelper()
+    {
+        if (GrassHelperRunner != null && GrassHelperOwner != null)
+            GrassHelperOwner.StopCoroutine(GrassHelperRunner);
+        GrassHelperRunner = null;
+        GrassHelperOwner = null;
+        HelperGrassTextures.Stop();
+    }
+
+    /// <summary>Stops the grass helper, so its tile is not built into the next world's grass.</summary>
+    [HarmonyLib.HarmonyPatch(typeof(GameManager), nameof(GameManager.SaveAndCleanupWorld))]
+    static class SaveAndCleanupWorldPatch
+    {
+        static void Prefix() => StopGrassHelper();
+    }
 
     public static void ExecuteDump(List<string> _params)
     {
@@ -509,12 +536,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                 case "grasshelper":
                     GameManager grassOwner = GameManager.Instance;
                     if (GrassHelperRunner != null && !ReferenceEquals(grassOwner, GrassHelperOwner))
-                    {
-                        if (GrassHelperOwner != null)
-                            GrassHelperOwner.StopCoroutine(GrassHelperRunner);
-                        GrassHelperRunner = null;
-                        GrassHelperOwner = null;
-                    }
+                        StopGrassHelper();
                     if (grassOwner == null)
                     {
                         Log.Warning("[OcbCustomTextures] Cannot run grass helper without a game manager");
@@ -539,9 +561,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                     {
                         Log.Out("Stop Develop Watcher");
                         Log.Out("Execute again to start");
-                        GrassHelperOwner.StopCoroutine(GrassHelperRunner);
-                        GrassHelperRunner = null;
-                        GrassHelperOwner = null;
+                        StopGrassHelper();
                     }
                     break;
                 default:

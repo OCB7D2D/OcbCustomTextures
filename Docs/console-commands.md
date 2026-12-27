@@ -112,8 +112,9 @@ ct grasshelper <image-base-path> <column> <row>
 
 This development helper watches three 512 × 512 files named
 `<image-base-path>.albedo.png`, `<image-base-path>.normal.png`, and
-`<image-base-path>.aost.png`, then copies changed images into the live grass
-atlas. The column and row are zero-based atlas grid coordinates; use `ct dump
+`<image-base-path>.aost.png`, then rebuilds the grass atlases with them when
+one changes, which takes a few seconds. It needs a world with custom grass
+textures. The column and row are zero-based atlas grid coordinates; use `ct dump
 grass` to inspect the atlas. Run the command again to stop the watcher. This
 changes only the running game’s atlas and is intended for iteration, not as a
 substitute for shipping a configured texture pack.

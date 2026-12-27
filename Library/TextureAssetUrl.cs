@@ -14,14 +14,7 @@ public class TextureAssetUrl
 
     public DataLoader.DataPathIdentifier Path;
     public string[] Assets;
-    private readonly byte[][] diskData;
-    private bool diskCacheRegistered;
     private const long MaximumTextureFileBytes = 64L * 1024 * 1024;
-    private const int MinimumOwnerPruneInterval = 256;
-    private static long diskCacheBytes;
-    private static int nextDiskCachePrune = MinimumOwnerPruneInterval;
-    private static readonly System.Collections.Generic.List<WeakReference> DiskCacheOwners
-        = new System.Collections.Generic.List<WeakReference>();
 
     // ####################################################################
     // ####################################################################
@@ -43,50 +36,17 @@ public class TextureAssetUrl
         for (int i = 0; i < Assets.Length; i++)
             if (string.IsNullOrWhiteSpace(Assets[i]))
                 throw new ArgumentException("Texture asset list contains an empty asset name.", nameof(url));
-        diskData = new byte[Assets.Length][];
     }
 
-    private static void PruneDiskCacheOwners()
+    // Read every time; keeping the file contents around would only use memory
+    public static byte[] ReadImageFile(string path)
     {
-        diskCacheBytes = 0;
-        for (int i = DiskCacheOwners.Count - 1; i >= 0; i--)
-        {
-            if (!(DiskCacheOwners[i].Target is TextureAssetUrl url))
-            {
-                DiskCacheOwners.RemoveAt(i);
-                continue;
-            }
-            foreach (byte[] data in url.diskData)
-                if (data != null) diskCacheBytes += data.LongLength;
-        }
-        int count = DiskCacheOwners.Count;
-        nextDiskCachePrune = count > int.MaxValue / 2 ? int.MaxValue :
-            Math.Max(MinimumOwnerPruneInterval, count * 2);
-    }
-
-    internal static void ClearDiskCache()
-    {
-        foreach (WeakReference owner in DiskCacheOwners)
-            if (owner.Target is TextureAssetUrl url)
-            {
-                for (int i = 0; i < url.diskData.Length; i++) url.diskData[i] = null;
-                url.diskCacheRegistered = false;
-            }
-        DiskCacheOwners.Clear();
-        diskCacheBytes = 0;
-        nextDiskCachePrune = MinimumOwnerPruneInterval;
-    }
-
-    private byte[] GetDiskData(int index, string path)
-    {
-        if (diskData[index] != null) return diskData[index];
-        byte[] data;
         using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             if (stream.Length > MaximumTextureFileBytes)
                 throw new InvalidDataException(
                     $"Texture image '{path}' exceeds the 64 MiB size limit.");
-            data = new byte[checked((int)stream.Length)];
+            var data = new byte[checked((int)stream.Length)];
             int offset = 0;
             while (offset < data.Length)
             {
@@ -94,23 +54,8 @@ public class TextureAssetUrl
                 if (read == 0) throw new EndOfStreamException("Texture image changed while being read: " + path);
                 offset += read;
             }
+            return data;
         }
-        if (diskCacheBytes + data.LongLength > MaximumTextureFileBytes ||
-            DiskCacheOwners.Count >= nextDiskCachePrune)
-            PruneDiskCacheOwners();
-        if (diskCacheBytes + data.LongLength > MaximumTextureFileBytes)
-            ClearDiskCache();
-        if (data.LongLength <= MaximumTextureFileBytes)
-        {
-            if (!diskCacheRegistered)
-            {
-                DiskCacheOwners.Add(new WeakReference(this));
-                diskCacheRegistered = true;
-            }
-            diskData[index] = data;
-            diskCacheBytes += data.LongLength;
-        }
-        return data;
     }
 
     // ####################################################################
@@ -121,6 +66,11 @@ public class TextureAssetUrl
     public Texture2D LoadTexture2D(bool linear) => LoadTexture2D(linear, 0);
 
     public Texture2D LoadTexture2D(bool linear, int index)
+        => LoadTexture2D(linear, index, true);
+
+    // Without `keepPixels` a loaded image only exists on the GPU. Bundle
+    // textures are returned as they are.
+    public Texture2D LoadTexture2D(bool linear, int index, bool keepPixels)
     {
         if (index < 0 || index >= Assets.Length)
             throw new ArgumentOutOfRangeException(nameof(index));
@@ -141,7 +91,7 @@ public class TextureAssetUrl
             if (file.Length > MaximumTextureFileBytes)
                 throw new InvalidDataException(
                     $"Texture image '{Assets[index]}' exceeds the 64 MiB size limit.");
-            byte[] data = GetDiskData(index, file.FullName);
+            byte[] data = ReadImageFile(file.FullName);
             int maximumTextureDimension = SystemInfo.maxTextureSize;
             if (TryReadImageDimensions(data, out int imageWidth, out int imageHeight) &&
                 (imageWidth > maximumTextureDimension || imageHeight > maximumTextureDimension))
@@ -150,7 +100,8 @@ public class TextureAssetUrl
             var tex = new Texture2D(2, 2, TextureFormat.RGBA32, true, linear);
             try
             {
-                if (!tex.LoadImage(data))
+                tex.ignoreMipmapLimit = true;
+                if (!tex.LoadImage(data, !keepPixels))
                     throw new InvalidDataException(
                         $"Unable to decode texture image '{Assets[index]}'.");
                 if (tex.width > maximumTextureDimension || tex.height > maximumTextureDimension)
