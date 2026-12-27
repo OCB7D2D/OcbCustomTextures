@@ -158,7 +158,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                 }
                 dump = new TextureDumpPipeline(items);
             }
-            catch (InvalidOperationException ex)
+            catch (Exception ex) when (ex is InvalidOperationException || ex is ArgumentException)
             {
                 Log.Error("[OcbCustomTextures] {0} dump could not start: {1}", name, ex.Message);
                 yield break;
@@ -268,6 +268,13 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
                 throw new InvalidOperationException("Unknown texture ID " + id + ", see ct uvs " + name);
             first = uvs[id].index;
             last = first + Math.Max(1, uvs[id].blockW) * Math.Max(1, uvs[id].blockH) - 1;
+            // Paints may leave out the block size, only the UV size is reliable
+            if (name == "opaque" && PaintTextures.Ready)
+            {
+                CustomTexturesReload.Mosaic mosaic = CustomTexturesReload.GetMosaic(mesh, id);
+                first = mosaic.First;
+                last = first + mosaic.Count - 1;
+            }
         }
 
         System.IO.Directory.CreateDirectory(path);

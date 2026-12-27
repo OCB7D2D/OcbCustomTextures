@@ -302,6 +302,8 @@ internal static class PaintIdMappings
                 if (!known && targetId >= 0) reserved = true;
                 translations[entry.Value] = targetId;
             }
+            // Must exist before any block can use the new IDs
+            if (reserved) PaintTextures.AddLateMissingPaints();
         }
         if (reserved)
         {
@@ -476,6 +478,8 @@ internal static class PaintIdMappings
             mapping = serverMapping;
             mappingPath = null;
             receivedFromServer = true;
+            // The server also sends IDs it reserved while we are playing
+            PaintTextures.AddLateMissingPaints();
         }
     }
 

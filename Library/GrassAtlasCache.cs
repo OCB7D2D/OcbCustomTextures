@@ -130,7 +130,7 @@ public static class GrassAtlasCache
         {
             Log.Warning("[OcbCustomTextures] Could not cache the grass atlases: {0}", ex.Message);
             try { if (temporary != null) File.Delete(temporary); }
-            catch (IOException) { }
+            catch (Exception) { } // The cache is optional, whatever the reason
         }
     }
 

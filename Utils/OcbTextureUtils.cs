@@ -71,17 +71,18 @@ public static partial class OcbTextureUtils
         }
     }
 
-    // Loads every mip of the game's own 2D textures, to read them back at full
-    // size. Takes about a second at reduced texture quality, so only use it for
-    // dumps, and never once per frame.
+    // Loads more mips of the game's own 2D textures, by default all of them, to
+    // read them back at full size. Takes about a second at reduced texture
+    // quality, so only use it for dumps or through `RequiredMips`, and never once
+    // per frame.
     public sealed class FullTextureQuality : IDisposable
     {
         public readonly int limit = QualitySettings.globalTextureMipmapLimit;
-        public bool applied;
+        public bool applied, disposed;
 
-        public FullTextureQuality()
+        public FullTextureQuality(int target = 0)
         {
-            QualitySettings.globalTextureMipmapLimit = 0;
+            QualitySettings.globalTextureMipmapLimit = target;
             GameOptionsManager.TextureQualityChanged += OnQualityChanged;
         }
 
@@ -89,10 +90,33 @@ public static partial class OcbTextureUtils
 
         public void Dispose()
         {
+            // World cleanup may release it before its owner does
+            if (disposed) return;
+            disposed = true;
             GameOptionsManager.TextureQualityChanged -= OnQualityChanged;
             // Settings applied by the game in the meantime are newer than ours
             if (!applied) QualitySettings.globalTextureMipmapLimit = limit;
         }
+    }
+
+    // Collects which mips of limited copy sources (bundle textures) are needed.
+    // `Load` lowers the limit just enough to have them all on the GPU, or returns
+    // null if they already are, which is the normal case. Dispose the result only
+    // after the copies were executed: recorded copies number the mips by the limit
+    // that was active when they were recorded.
+    public sealed class RequiredMips
+    {
+        public int limit = int.MaxValue;
+
+        public void Add(Texture texture, int mip)
+        {
+            int missing = MipLimit(texture) - mip;
+            if (missing > 0) limit = Math.Min(limit,
+                Math.Max(0, QualitySettings.globalTextureMipmapLimit - missing));
+        }
+
+        public FullTextureQuality Load()
+            => limit == int.MaxValue ? null : new FullTextureQuality(limit);
     }
 
     // Upload a temporary texture that is only used as a copy source, with all
@@ -240,6 +264,12 @@ public static partial class OcbTextureUtils
         int quality = GameOptionsManager.GetTextureQuality();
         return quality > 2 ? 2 : quality;
     }
+
+    // Source mip for the largest destination mip. Sources are authored for full
+    // quality, unless they already have the size of the reduced destination.
+    public static int GetMipMapOffset(Texture source, Texture destination)
+        => source.width == destination.width && source.height == destination.height
+            ? 0 : GetMipMapOffset();
 
     public static NativeArray<byte> GetPixelData(Texture src, int idx, int mip = 0)
     {

@@ -32,6 +32,8 @@ public static class GrassTextures
     static TextureAtlas pendingGrassAtlas, lastGrassAtlas;
     static UVRectTiling[] pendingGrassMappings, lastGrassMappings;
     static Texture lastGrassAlbedo, lastGrassNormal, lastGrassSpecular;
+    // Mipmap limit the installed atlases were uploaded with
+    public static int AtlasMipLimit;
 
     // Helper for tile distribution
     static readonly TilingArea
@@ -237,6 +239,24 @@ public static class GrassTextures
             pendingGrassAtlas = null;
             pendingGrassMappings = null;
             Log.Error("[OcbCustomTextures] Could not rebuild the grass atlases: {0}", ex);
+        }
+    }
+
+    /// <summary>
+    /// Rebuilds the grass atlases after the texture quality changed, as they have
+    /// no CPU copy to load other mips from. The game does not reload its texture
+    /// arrays for every change, so this can't depend on that.
+    /// </summary>
+    [HarmonyPatch(typeof(GameOptionsManager), "ApplyTextureQuality")]
+    public static class ApplyTextureQualityPatch
+    {
+        public static void Postfix()
+        {
+            // Also called when other video options are applied. Outside a world,
+            // the next world load builds the atlases anyway.
+            GameManager game = GameManager.Instance;
+            if (game != null && game.World != null &&
+                AtlasMipLimit != QualitySettings.globalTextureMipmapLimit) Rebuild();
         }
     }
 
@@ -470,6 +490,7 @@ public static class GrassTextures
         lastGrassNormal = normal;
         lastGrassSpecular = aost;
         lastGrassMappings = (UVRectTiling[])grass.textureAtlas.uvMapping.Clone();
+        AtlasMipLimit = QualitySettings.globalTextureMipmapLimit;
         installed = true;
 
         grass.material.SetTexture("_Albedo", albedo);

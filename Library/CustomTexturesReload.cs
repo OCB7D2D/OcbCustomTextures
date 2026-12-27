@@ -36,7 +36,7 @@ internal static class CustomTexturesReload
         internal int Slice;
         internal Texture Source;
         internal int SourceSlice;
-        internal bool QualityMatched;
+        public int MipOffset;
     }
 
     /// <summary>Owns a backup of a contiguous range of original slices in one atlas bank.</summary>
@@ -432,8 +432,11 @@ internal static class CustomTexturesReload
         RunMosaicTransaction(mesh.textureAtlas, new[] { mosaic }, () =>
         {
             PaintNormalSmoothing.Plan smoothing = null;
+            OcbTextureUtils.FullTextureQuality sourceMips = null;
             try
             {
+                sourceMips = PaintTextures.LoadSourceMips(configs, false, mesh.textureAtlas.diffuseTexture,
+                    mesh.textureAtlas.normalTexture, mesh.textureAtlas.specularTexture);
                 smoothing = ReloadMosaic(mesh, mosaic, configs);
                 PaintMosaicOverrides.ApplyMosaic(mesh, mosaic);
                 if (smoothing != null &&
@@ -441,7 +444,11 @@ internal static class CustomTexturesReload
                     PaintNormalSmoothing.RunNow(smoothing, mesh);
                 PaintTexturePreviews.Refresh(mosaic.First, mosaic.Count);
             }
-            finally { smoothing?.Dispose(); }
+            finally
+            {
+                smoothing?.Dispose();
+                sourceMips?.Dispose();
+            }
         });
         Log.Out("[OcbCustomTextures] Reloaded block paint texture ID {0} ({1} slices).", id, mosaic.Count);
     }
@@ -508,12 +515,8 @@ internal static class CustomTexturesReload
             using (new OcbTextureUtils.ResetQualitySettings())
             {
                 foreach (TextureCopy copy in copies)
-                {
-                    if (copy.QualityMatched)
-                        for (int mip = 0; mip < copy.Destination.mipmapCount; mip++)
-                            OcbTextureUtils.CopyMip(commands, copy.Source, copy.SourceSlice, mip, copy.Destination, copy.Slice, mip);
-                    else OcbTextureUtils.PatchTexture(commands, copy.Destination, copy.Slice, copy.Source, copy.SourceSlice);
-                }
+                    OcbTextureUtils.PatchTexture(commands, copy.Destination, copy.Slice,
+                        copy.Source, copy.SourceSlice, copy.MipOffset);
                 Graphics.ExecuteCommandBuffer(commands);
             }
             if (normalSources == null) return null;
@@ -572,23 +575,24 @@ internal static class CustomTexturesReload
         }
         bool convertNormal = !destinationMatched && channel == 1 && destination.format == TextureFormat.BC5 && texture != null &&
             GraphicsFormatUtility.GetLinearFormat(texture.graphicsFormat) != GraphicsFormatUtility.GetLinearFormat(destination.graphicsFormat);
+        int mipOffset = destinationMatched ? 0 : texture == null ? -1
+            : OcbTextureUtils.GetMipMapOffset(texture, destination);
         OcbTextureUtils.ValidatePatchTextureSource(destination, slice, texture, sourceSlice,
-            source != null ? source.Assets[index] : fallback, convertNormal,
-            destinationMatched ? 0 : -1);
+            source != null ? source.Assets[index] : fallback, convertNormal, mipOffset);
         if (normalSources != null)
             normalSources[virtualSlice] = new PaintNormalPipeline.Source
-                { Texture = uncompressed != null ? uncompressed : texture, Slice = sourceSlice, MipOffset = destinationMatched ? 0 : OcbTextureUtils.GetMipMapOffset() };
+                { Texture = uncompressed != null ? uncompressed : texture, Slice = sourceSlice, MipOffset = mipOffset };
         if (convertNormal)
         {
             using (new OcbTextureUtils.ResetQualitySettings())
                 texture = PaintNormalBC5.ConvertPatch(texture, sourceSlice, destination.width,
-                    destination.height, destination.mipmapCount, OcbTextureUtils.GetMipMapOffset());
+                    destination.height, destination.mipmapCount, mipOffset);
             temporary.Add(texture);
             sourceSlice = 0;
-            destinationMatched = true;
+            mipOffset = 0;
         }
         copies.Add(new TextureCopy { Destination = destination, Slice = slice, Source = texture,
-            SourceSlice = sourceSlice, QualityMatched = destinationMatched });
+            SourceSlice = sourceSlice, MipOffset = mipOffset });
     }
 
     // ####################################################################

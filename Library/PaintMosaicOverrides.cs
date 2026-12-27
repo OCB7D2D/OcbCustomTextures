@@ -118,7 +118,9 @@ internal static class PaintMosaicOverrides
         foreach (Override entry in nextOverrides) mosaics.Add(entry.Mosaic);
         CustomTexturesReload.RunMosaicTransaction(mesh.textureAtlas, mosaics, () =>
         {
-            foreach (Override entry in nextOverrides) Apply(mesh, entry);
+            using (LoadSourceMips(nextOverrides, mesh.textureAtlas.diffuseTexture,
+                mesh.textureAtlas.normalTexture, mesh.textureAtlas.specularTexture))
+                foreach (Override entry in nextOverrides) Apply(mesh, entry);
         });
         overrides = nextOverrides;
         OverridesByFirst.Clear();
@@ -138,7 +140,31 @@ internal static class PaintMosaicOverrides
     internal static void ApplyMosaic(MeshDescription mesh, CustomTexturesReload.Mosaic mosaic)
     {
         OverridesByFirst.TryGetValue(mosaic.First, out Override entry);
-        if (entry != null) Apply(mesh, entry);
+        if (entry == null) return;
+        using (LoadSourceMips(new[] { entry }, mesh.textureAtlas.diffuseTexture,
+            mesh.textureAtlas.normalTexture, mesh.textureAtlas.specularTexture))
+            Apply(mesh, entry);
+    }
+
+    // Bundle images follow the texture quality, so tiles that are smaller than at
+    // full quality can miss the mip that matches the atlas. Loads those once for
+    // all entries; `atlas` has one texture per channel, or null to skip it.
+    private static OcbTextureUtils.FullTextureQuality LoadSourceMips(
+        IEnumerable<Override> entries, params Texture[] atlas)
+    {
+        var required = new OcbTextureUtils.RequiredMips();
+        foreach (Override entry in entries)
+            for (int channel = 0; channel < atlas.Length; channel++)
+            {
+                TextureAssetUrl source = entry.Sources[channel];
+                if (atlas[channel] == null || source == null || !source.Path.IsBundle) continue;
+                Texture image = OcbTextureUtils.LoadTexture(source.Path.BundlePath, source.Assets[0], out int _);
+                if (image == null) continue; // Reported when it is applied
+                int tile = image.width / entry.Mosaic.Width, mip = 0;
+                while (mip + 1 < image.mipmapCount && tile >> (mip + 1) >= atlas[channel].width) mip++;
+                required.Add(image, mip);
+            }
+        return required.Load();
     }
 
     private static void Apply(MeshDescription mesh, Override entry)
@@ -153,7 +179,10 @@ internal static class PaintMosaicOverrides
     {
         int index = Array.IndexOf(Channels, channel);
         if (index < 0) throw new ArgumentException("Unknown block paint texture channel: " + channel);
-        foreach (Override entry in overrides) ApplyChannel(array, entry, index);
+        var atlas = new Texture[Channels.Length];
+        atlas[index] = array;
+        using (LoadSourceMips(overrides, atlas))
+            foreach (Override entry in overrides) ApplyChannel(array, entry, index);
     }
 
     private static void ApplyChannel(Texture2DArray array, Override entry, int channel)

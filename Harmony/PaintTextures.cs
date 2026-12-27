@@ -61,6 +61,8 @@ public static class PaintTextures
     static int paintGeneration;
     // Set while a pass yields across frames, so no second pass starts meanwhile
     static int runningGeneration = -1;
+    // Frees what the running pass holds, called by world cleanup if it is abandoned
+    static Action releaseRunningPass;
     static int pendingAddedPaints, pendingTotalPaints;
 
     internal static int BankSize { get; private set; }
@@ -323,20 +325,49 @@ public static class PaintTextures
         ushort textureID = GetMissingPaintTextureID(atlas);
         PaintsAdded++;
         foreach (int paintId in missingPaintIds)
-        {
-            new BlockTextureData
-            {
-                Name = "OcbCustomTextures_MissingPaint",
-                LocalizedName = "Missing custom paint",
-                Group = "OcbCustomTextures",
-                Hidden = true,
-                PaintCost = 1,
-                TextureID = textureID,
-                ID = paintId
-            }.Init();
-        }
+            AddMissingPaint(paintId, textureID);
         Log.Warning("[OcbCustomTextures] Reserved {0} removed custom paint IDs with a missing-paint fallback.",
             missingPaintIds.Count);
+    }
+
+    static void AddMissingPaint(int paintId, ushort textureID)
+    {
+        new BlockTextureData
+        {
+            Name = "OcbCustomTextures_MissingPaint",
+            LocalizedName = "Missing custom paint",
+            Group = "OcbCustomTextures",
+            Hidden = true,
+            PaintCost = 1,
+            TextureID = textureID,
+            ID = paintId
+        }.Init();
+    }
+
+    /// <summary>
+    /// Registers custom paint IDs that were reserved after the paints were
+    /// initialized, since the game expects every used ID to have an entry.
+    /// </summary>
+    public static void AddLateMissingPaints()
+    {
+        // Earlier reservations are handled by `AddMissingPaints`
+        if (GameManager.IsDedicatedServer || BlockTextureData.list == null ||
+            (!Ready && pendingPaintMesh == null)) return;
+        // The atlas can't grow anymore. Without a fallback slice from loading the
+        // world, texture 0 lets blocks show their unpainted texture for now.
+        ushort textureID = MissingPaintTexture.IsRequired && missingPaintTextureID > 0
+            ? (ushort)missingPaintTextureID : (ushort)0;
+        int added = 0;
+        int limit = Math.Min(BlockTextureData.list.Length, ExtendedPaintIds.PaintIdCapacity);
+        for (int paintId = 1; paintId < limit; paintId++)
+        {
+            if (BlockTextureData.list[paintId] != null ||
+                !PaintIdMappings.IsCustomPaintName(PaintIdMappings.GetNameForId(paintId))) continue;
+            AddMissingPaint(paintId, textureID);
+            added++;
+        }
+        if (added > 0)
+            Log.Warning("[OcbCustomTextures] Reserved {0} custom paint IDs for paints that are not installed.", added);
     }
 
     private static void PrepareRetainedPaintMappings(TextureAtlasBlocks atlas)
@@ -636,6 +667,8 @@ public static class PaintTextures
             pendingPaintMesh = null;
             InitializationPending = false;
             paintGeneration++;
+            releaseRunningPass?.Invoke();
+            releaseRunningPass = null;
             PaintMosaicOverrides.Reset();
             PaintNormalTreatment.Reset();
             PaintNormalPipeline.ClearKernelCache();
@@ -790,8 +823,32 @@ public static class PaintTextures
         var normalOwned = new List<Texture>();
         Texture2DArray[] albedoBanks = null, normalBanks = null, specularBanks = null;
         PaintNormalSmoothing.Plan smoothing = null;
+        FullTextureQuality sourceMips = null;
+        bool released = false;
+        void Release()
+        {
+            if (released) return;
+            released = true;
+            cmds.Release();
+            foreach (Texture texture in temporaryTextures)
+                UnityEngine.Object.Destroy(texture);
+            if (!result.Installed)
+            {
+                if (smoothing != null) smoothing.Dispose();
+                else foreach (Texture texture in normalOwned) UnityEngine.Object.Destroy(texture);
+                DestroyBanks(albedo2Darr, albedoBanks);
+                DestroyBanks(norm2Darr, normalBanks);
+                DestroyBanks(spec2Darr, specularBanks);
+            }
+            else MissingPaintTexture.Release();
+            sourceMips?.Dispose();
+        }
+        Action release = Release;
+        releaseRunningPass = release;
         try
         {
+            sourceMips = LoadSourceMips(PaintConfigs.Values, MissingPaintTexture.IsRequired,
+                albedo2Darr, norm2Darr, spec2Darr);
             albedoBanks = ApplyAlbedoTextures(albedo2Darr, cmds, temporaryTextures);
             using (ResetQualitySettings reset = new ResetQualitySettings())
             {
@@ -890,18 +947,8 @@ public static class PaintTextures
         }
         finally
         {
-            cmds.Release();
-            foreach (Texture texture in temporaryTextures)
-                UnityEngine.Object.Destroy(texture);
-            if (!result.Installed)
-            {
-                if (smoothing != null) smoothing.Dispose();
-                else foreach (Texture texture in normalOwned) UnityEngine.Object.Destroy(texture);
-                DestroyBanks(albedo2Darr, albedoBanks);
-                DestroyBanks(norm2Darr, normalBanks);
-                DestroyBanks(spec2Darr, specularBanks);
-            }
-            else MissingPaintTexture.Release();
+            if (releaseRunningPass == release) releaseRunningPass = null;
+            Release();
         }
     }
 
@@ -967,8 +1014,6 @@ public static class PaintTextures
             var timer = System.Diagnostics.Stopwatch.StartNew();
             try { while (original.MoveNext()) yield return original.Current; }
             finally { (original as IDisposable)?.Dispose(); }
-            // The grass atlases have no CPU copy to reload other mips from
-            GrassTextures.Rebuild();
             timer.Stop();
             Log.Out("[OcbCustomTextures] Texture reload finished in {0:F2} seconds overall.", timer.Elapsed.TotalSeconds);
         }
@@ -1149,9 +1194,13 @@ public static class PaintTextures
             var normalOwned = new List<Texture>();
             Texture2DArray[] banks = null, previous = null;
             PaintNormalSmoothing.Plan smoothing = null;
+            FullTextureQuality sourceMips = null;
             bool installed = false;
             try
             {
+                var atlas = new Texture[ExtraBanks.Length];
+                atlas[channelIndex] = texture;
+                sourceMips = LoadSourceMips(PaintConfigs.Values, MissingPaintTexture.IsRequired, atlas);
                 bool convertNormals = channelIndex == 1 && texture.format == TextureFormat.DXT5 && PaintNormalBC5.IsAvailable();
                 if (channelIndex == 1 && PaintNormalTreatment.Configured && (!convertNormals || !PaintNormalBC5.RangeAvailable))
                     throw new InvalidOperationException("Block paint normal treatment requires range-remapped BC5 and an updated converter bundle.");
@@ -1203,6 +1252,7 @@ public static class PaintTextures
                 }
                 else if (channel == "albedo")
                     MissingPaintTexture.Release();
+                sourceMips?.Dispose();
             }
         }
     }
@@ -1216,6 +1266,41 @@ public static class PaintTextures
 
     // ####################################################################
     // ####################################################################
+
+    static readonly string[] FallbackTextures = {
+        "assets/defaultdiffuse.png", "assets/defaultnormal.png", "assets/defaultspecular.png" };
+
+    // Loads the mips we copy from bundle textures, if the texture quality keeps
+    // any of them off the GPU: always at Eighth, as the atlas stops at Quarter,
+    // and for textures that already have the reduced size. Returns null if there
+    // is nothing to do. `atlas` has one texture per channel, or null to skip it.
+    public static FullTextureQuality LoadSourceMips(IEnumerable<TextureConfig> configs,
+        bool fallbacks, params Texture[] atlas)
+    {
+        // Nothing is limited at full quality
+        if (QualitySettings.globalTextureMipmapLimit <= 0) return null;
+        var required = new RequiredMips();
+        void Add(Texture source, Texture destination)
+        {
+            if (source != null) required.Add(source, OcbTextureUtils.GetMipMapOffset(source, destination));
+        }
+        for (int channel = 0; channel < atlas.Length; channel++)
+        {
+            if (atlas[channel] == null) continue;
+            bool fallback = fallbacks;
+            foreach (TextureConfig config in configs)
+            {
+                TextureAssetUrl source = channel == 0 ? config.Albedo : channel == 1 ? config.Normal : config.Specular;
+                if (source == null) fallback = true;
+                else if (source.Path.IsBundle)
+                    for (int i = 0; i < source.Assets.Length; i++)
+                        Add(OcbTextureUtils.LoadTextureSource(source, i, channel == 1, out int _), atlas[channel]);
+            }
+            if (fallback)
+                Add(LoadTexture(OcbCustomTextures.CommonBundle, FallbackTextures[channel], out int _), atlas[channel]);
+        }
+        return required.Load();
+    }
 
     static Texture2DArray[] ApplyAlbedoTextures(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
@@ -1264,6 +1349,8 @@ public static class PaintTextures
             sourceSlice = 0;
             mipOffset = 0;
         }
+        else if (source == null || source.Path.IsBundle)
+            mipOffset = OcbTextureUtils.GetMipMapOffset(texture, original);
         sources[slice] = new PaintNormalPipeline.Source { Texture = texture, Slice = sourceSlice, MipOffset = mipOffset };
     }
 
@@ -1395,9 +1482,7 @@ public static class PaintTextures
         }
         if (convertNormal && !destinationMatched && destination.format == TextureFormat.BC5 && tex != null)
         {
-            int mipOffset = OcbTextureUtils.GetMipMapOffset();
-            if (tex.width == destination.width && tex.height == destination.height)
-                mipOffset = 0;
+            int mipOffset = OcbTextureUtils.GetMipMapOffset(tex, destination);
             OcbTextureUtils.ValidatePatchTextureSource(destination, slice, tex, srcidx,
                 src != null ? src.Assets[i] : fallback, true, mipOffset);
             Texture2D converted = PaintNormalBC5.ConvertPatch(tex, srcidx,
@@ -1407,9 +1492,11 @@ public static class PaintTextures
             srcidx = 0;
             destinationMatched = true;
         }
+        int offset = destinationMatched ? 0 : tex == null ? -1
+            : OcbTextureUtils.GetMipMapOffset(tex, destination);
         ValidatePatchTextureSource(destination, slice, tex, srcidx,
-            src != null ? src.Assets[i] : fallback, false, destinationMatched ? 0 : -1);
-        PatchTexture(cmds, destination, slice, tex, srcidx, destinationMatched ? 0 : -1);
+            src != null ? src.Assets[i] : fallback, false, offset);
+        PatchTexture(cmds, destination, slice, tex, srcidx, offset);
     }
 
     // ####################################################################

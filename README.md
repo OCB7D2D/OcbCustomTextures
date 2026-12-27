@@ -36,7 +36,8 @@ mod](https://github.com/OCB7D2D/OcbMicroSplat).
 - Keep the custom paints of prefabs when loading them in another world
 - Cache the grass atlases on disk for faster loading and quality changes
 - Use less memory by keeping no CPU copy of textures only needed on the GPU
-- Stop re-uploading game textures while loading at reduced texture quality
+- Stop re-uploading game textures while loading at reduced texture quality,
+  unless a bundled texture needs larger mips than that quality keeps loaded
 - Dump textures much faster in the background, optionally a single channel or ID
 - Prefix log messages with the mod name
 - Replace the `deferred` and `immediate` smoothing settings with `gpu` and `cpu`
