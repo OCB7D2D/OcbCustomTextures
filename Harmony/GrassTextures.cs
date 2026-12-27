@@ -246,6 +246,27 @@ public static class GrassTextures
         if (GameManager.IsDedicatedServer || CustomGrass.Count == 0) return;
         if (pendingGrassMappings == null) InitGrassConfig();
 
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        // The helper's images are work in progress, so they are never cached
+        string key = HelperPatch == null ? CacheKey() : null;
+        Texture2D[] cached = key == null ? null : GrassAtlasCache.Load(key, new[] { false, true, false });
+        if (cached != null)
+        {
+            bool used = false;
+            try
+            {
+                NameAtlases(grass, cached[0], cached[1], cached[2]);
+                InstallAtlases(grass, cached[0], cached[1], cached[2], ref used);
+            }
+            finally
+            {
+                if (!used)
+                    foreach (Texture2D atlas in cached) UnityEngine.Object.Destroy(atlas);
+            }
+            Log.Out("[OcbCustomTextures] Loaded grass atlases from cache in {0} ms.", timer.ElapsedMilliseconds);
+            return;
+        }
+
         var dw = Tilings.Width;
         var dh = Tilings.Height;
         int maxSize = SystemInfo.maxTextureSize;
@@ -262,7 +283,8 @@ public static class GrassTextures
             albedo = new Texture2D(dw, dh, TextureFormat.RGBA32, true, false);
             normal = new Texture2D(dw, dh, TextureFormat.RGBA32, true, true);
             aost = new Texture2D(dw, dh, TextureFormat.RGBA32, true, false);
-            PatchGrassTextures(grass, albedo, normal, aost, ref installed);
+            PatchGrassTextures(grass, albedo, normal, aost, key, ref installed);
+            Log.Out("[OcbCustomTextures] Built grass atlases in {0} ms.", timer.ElapsedMilliseconds);
         }
         finally
         {
@@ -275,16 +297,49 @@ public static class GrassTextures
         }
     }
 
-    static void PatchGrassTextures(MeshDescription grass, Texture2D albedo,
-        Texture2D normal, Texture2D aost, ref bool installed)
+    // Hash of everything the atlases are made of, or null if unknown
+    public static string CacheKey()
     {
-        // Mark the name to indicate CPU texture for unload
+        var parts = new List<string> {
+            // Changes with every change to the code
+            typeof(GrassTextures).Module.ModuleVersionId.ToString(),
+            Application.unityVersion, SystemInfo.graphicsDeviceType.ToString(),
+            Tilings.Width + "x" + Tilings.Height,
+            GrassAtlasCache.Stamp(OcbCustomTextures.GrassBundle)
+        };
+        foreach (TilingSource tile in Tilings.List)
+        {
+            parts.Add(tile.Dst.x + "," + tile.Dst.y);
+            if (tile is TilingAtlas atlas)
+                parts.Add(atlas.Tiling.uv.x.ToString("R") + "," + atlas.Tiling.uv.y.ToString("R"));
+            else if (tile is TilingTexture texture)
+                foreach (TextureAssetUrl url in new[] {
+                    texture.Cfg.Albedo, texture.Cfg.Normal, texture.Cfg.Specular })
+                {
+                    string file = url.Path.IsBundle ? url.Path.BundlePath : url.Assets[0];
+                    string stamp = GrassAtlasCache.Stamp(file);
+                    parts.Add(stamp == null ? null : stamp + "|" + url.Assets[0]);
+                }
+        }
+        return parts.Contains(null) ? null : GrassAtlasCache.Hash(string.Join("\n", parts));
+    }
+
+    // Mark the name to indicate CPU texture for unload
+    public static void NameAtlases(MeshDescription grass, Texture2D albedo,
+        Texture2D normal, Texture2D aost)
+    {
         albedo.name = grass.TexDiffuse.name.StartsWith("extended_") ?
             grass.TexDiffuse.name : "extended_" + grass.TexDiffuse.name;
         normal.name = grass.TexNormal.name.StartsWith("extended_") ?
             grass.TexNormal.name : "extended_" + grass.TexNormal.name;
         aost.name = grass.TexSpecular.name.StartsWith("extended_") ?
             grass.TexSpecular.name : "extended_" + grass.TexSpecular.name;
+    }
+
+    public static void PatchGrassTextures(MeshDescription grass, Texture2D albedo,
+        Texture2D normal, Texture2D aost, string key, ref bool installed)
+    {
+        NameAtlases(grass, albedo, normal, aost);
 
         // Do all the manipulation on the CPU as that seems to be the easiest was
         // to get this all working. I tried hard to all this on the GPU, as that should
@@ -318,7 +373,7 @@ public static class GrassTextures
             AostAtlas = LoadTexture(OcbCustomTextures.GrassBundle,
                 "ta_grass_s", out int _) as Texture2D;
             PatchGrassTexturesFromSources(grass, albedo, normal, aost,
-                AlbedoAtlas, NormalAtlas, AostAtlas, ref installed);
+                AlbedoAtlas, NormalAtlas, AostAtlas, key, ref installed);
         }
         finally
         {
@@ -331,7 +386,7 @@ public static class GrassTextures
     static void PatchGrassTexturesFromSources(MeshDescription grass,
         Texture2D albedo, Texture2D normal, Texture2D aost,
         Texture2D AlbedoAtlas, Texture2D NormalAtlas, Texture2D AostAtlas,
-        ref bool installed)
+        string key, ref bool installed)
     {
         if (AlbedoAtlas == null || NormalAtlas == null || AostAtlas == null)
             throw new InvalidOperationException("[OcbCustomTextures] Can't patch grass atlas: bundled source texture is missing.");
@@ -346,7 +401,6 @@ public static class GrassTextures
         // This saves us from mapping the UV coordinates back to tile position to copy from.
         // Hard coding all this also makes it more resilitent to potential rounding errors.
         var size = new Vector2i(576, 576);
-        int customCount = 0;
         for (int i = 0; i < Tilings.List.Count; i++)
         {
             TilingSource tile = Tilings.List[i];
@@ -365,7 +419,6 @@ public static class GrassTextures
                 texture.Cfg.Albedo.CopyTo(albedo, to.x, to.y, GrassTextureSize);
                 texture.Cfg.Normal.CopyTo(normal, to.x, to.y, GrassTextureSize);
                 texture.Cfg.Specular.CopyTo(aost, to.x, to.y, GrassTextureSize);
-                customCount++;
             }
         }
 
@@ -382,6 +435,8 @@ public static class GrassTextures
         normal.Compress(true);
         aost.Compress(true);
 
+        if (key != null) GrassAtlasCache.Store(key, albedo, normal, aost);
+
         // Upload and free the CPU side memory. The atlases follow the texture
         // quality, so `Rebuild` creates them again when that changes.
         albedo.Apply(false, true);
@@ -393,6 +448,15 @@ public static class GrassTextures
         // OcbTextureDumper.DumpTexure("exports/patched_grass_s.png", aost);
 
         Log.Out("[OcbCustomTextures] Releasing temporary grass source atlases.");
+
+        InstallAtlases(grass, albedo, normal, aost, ref installed);
+    }
+
+    public static void InstallAtlases(MeshDescription grass, Texture2D albedo,
+        Texture2D normal, Texture2D aost, ref bool installed)
+    {
+        if (!ReferenceEquals(grass.textureAtlas, pendingGrassAtlas) || pendingGrassMappings == null)
+            throw new InvalidOperationException("Grass texture atlas changed before its textures were installed.");
 
         OcbCustomTextures.ReleaseTexture(grass.TexDiffuse, albedo, false);
         OcbCustomTextures.ReleaseTexture(grass.TexNormal, normal, false);
@@ -413,7 +477,7 @@ public static class GrassTextures
         grass.material.SetTexture("_Gloss_AO_SSS", aost);
 
         Log.Out("[OcbCustomTextures] Replaced grass atlas ({0}x{1}) with {2} custom textures.",
-            albedo.width, albedo.height, customCount);
+            albedo.width, albedo.height, Tilings.List.FindAll(tile => tile is TilingTexture).Count);
     }
 
     // ####################################################################

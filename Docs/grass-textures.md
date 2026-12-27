@@ -78,3 +78,12 @@ The grass atlas is patched on clients, not on dedicated servers. Install the
 same content pack on the server and on every client so block definitions
 resolve to the same texture names. For an end-to-end example, compare the
 [plants sample pack](https://github.com/OCB7D2D/OcbCustomTexturesPlants).
+
+## Atlas cache
+
+The built grass atlases are cached in `OcbCache/GrassAtlas` inside the
+game’s user data folder (`%APPDATA%/7DaysToDie` by default on Windows), so
+later world loads and texture quality changes are faster. Changed textures or a
+new version of the mod build them again. The three most recently used sets are
+kept, LZ4 compressed; a set for an 8192 × 4096 atlas takes about 20 MB, depending
+on its content. The folder can be deleted at any time.

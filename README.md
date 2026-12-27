@@ -34,6 +34,7 @@ mod](https://github.com/OCB7D2D/OcbMicroSplat).
 - Prepare paint normals on the GPU during loading, showing the progress
 - Smooth whole paint mosaics when any of their normal sources is BC3
 - Keep the custom paints of prefabs when loading them in another world
+- Cache the grass atlases on disk for faster loading and quality changes
 - Use less memory by keeping no CPU copy of textures only needed on the GPU
 - Stop re-uploading game textures while loading at reduced texture quality
 - Dump textures much faster in the background, optionally a single channel or ID
