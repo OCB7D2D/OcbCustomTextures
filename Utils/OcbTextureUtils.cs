@@ -46,30 +46,64 @@ public static partial class OcbTextureUtils
     // ####################################################################
     // ####################################################################
 
+    // Mip streaming off while we build or read textures. This does not touch the
+    // texture quality: temporary copy sources are exempt from it (`UploadSource`)
+    // and `CopyMip` handles sources that are not.
     public class ResetQualitySettings : IDisposable
     {
-        readonly int masterTextureLimit = 0;
         readonly int mipmapsReduction = 0;
         readonly bool streamingMips = false;
         readonly float mipSlope = 0.6776996f;
         public ResetQualitySettings()
         {
-            masterTextureLimit = QualitySettings.globalTextureMipmapLimit;
             streamingMips = QualitySettings.streamingMipmapsActive;
             mipmapsReduction = QualitySettings.streamingMipmapsMaxLevelReduction;
             mipSlope = Shader.GetGlobalFloat("_MipSlope");
-            QualitySettings.globalTextureMipmapLimit = 0;
             QualitySettings.streamingMipmapsActive = false;
             QualitySettings.streamingMipmapsMaxLevelReduction = 0;
             Shader.SetGlobalFloat("_MipSlope", 0.6776996f);
         }
         public void Dispose()
         {
-            QualitySettings.globalTextureMipmapLimit = masterTextureLimit;
             QualitySettings.streamingMipmapsActive = streamingMips;
             QualitySettings.streamingMipmapsMaxLevelReduction = mipmapsReduction;
             Shader.SetGlobalFloat("_MipSlope", mipSlope);
         }
+    }
+
+    // Loads every mip of the game's own 2D textures, to read them back at full
+    // size. Takes about a second at reduced texture quality, so only use it for
+    // dumps, and never once per frame.
+    public sealed class FullTextureQuality : IDisposable
+    {
+        public readonly int limit = QualitySettings.globalTextureMipmapLimit;
+        public bool applied;
+
+        public FullTextureQuality()
+        {
+            QualitySettings.globalTextureMipmapLimit = 0;
+            GameOptionsManager.TextureQualityChanged += OnQualityChanged;
+        }
+
+        public void OnQualityChanged(int quality) => applied = true;
+
+        public void Dispose()
+        {
+            GameOptionsManager.TextureQualityChanged -= OnQualityChanged;
+            // Settings applied by the game in the meantime are newer than ours
+            if (!applied) QualitySettings.globalTextureMipmapLimit = limit;
+        }
+    }
+
+    // Upload a temporary texture that is only used as a copy source, with all
+    // its mips at any texture quality, and free its CPU copy. `Compress` makes a
+    // new texture without the exemption, so it can only be set afterwards, and
+    // only while the texture is still readable.
+    public static void UploadSource(Texture2D texture, bool compress)
+    {
+        if (compress) texture.Compress(true);
+        texture.ignoreMipmapLimit = true;
+        texture.Apply(false, true);
     }
 
     // ####################################################################
@@ -82,7 +116,8 @@ public static partial class OcbTextureUtils
         // Create render texture target
         var fmt = linear ? GraphicsFormat.R8G8B8A8_UNorm :
             GraphicsFormat.R8G8B8A8_SRGB;
-        using (ResetQualitySettings reset = new ResetQualitySettings())
+        using (new ResetQualitySettings())
+        using (new FullTextureQuality())
         {
             RenderTexture rt = RenderTexture.GetTemporary(
                 src.width, src.height, 32, fmt);
@@ -94,7 +129,7 @@ public static partial class OcbTextureUtils
                 Graphics.Blit(src, rt, idx, 0);
                 RenderTexture.active = rt;
                 tex = new Texture2D(src.width, src.height,
-                    fmt, src.mipmapCount, TextureCreationFlags.MipChain);
+                    fmt, src.mipmapCount, TextureCreationFlags.MipChain | TextureCreationFlags.IgnoreMipmapLimit);
                 tex.ReadPixels(new Rect(0, 0, src.width, src.height), 0, 0,
                     false);
                 tex.Apply(true, false);
@@ -138,12 +173,11 @@ public static partial class OcbTextureUtils
                 destination.mipmapCount > 1, linear);
             result.ReadPixels(new Rect(0, 0, destination.width, destination.height), 0, 0, false);
             result.Apply(true, false);
-            if (!normalSource && (destination.format == TextureFormat.DXT1 || destination.format == TextureFormat.DXT5))
-                result.Compress(true);
+            UploadSource(result, !normalSource &&
+                (destination.format == TextureFormat.DXT1 || destination.format == TextureFormat.DXT5));
             if (result.mipmapCount < destination.mipmapCount ||
                 (!normalSource && destination.format != TextureFormat.BC5 && result.format != destination.format))
                 throw new NotSupportedException("Standalone block paint conversion did not produce atlas format " + destination.format + ".");
-            result.Apply(false, true);
             return result;
         }
         catch
@@ -270,6 +304,31 @@ public static partial class OcbTextureUtils
         }
     }
 
+    // Mip levels the quality setting keeps off the GPU; arrays are never limited
+    public static int MipLimit(Texture texture)
+        => texture is Texture2D tex ? tex.activeMipmapLimit : 0;
+
+    // Copy one mip, numbered as in the full chain. The GPU numbers only the
+    // loaded levels, and textures with different limits need the region copy.
+    public static void CopyMip(CommandBuffer cmds, Texture src, int srcElement, int srcMip,
+        Texture dst, int dstElement, int dstMip)
+    {
+        int srcLimit = MipLimit(src), dstLimit = MipLimit(dst);
+        int from = srcMip - srcLimit, to = dstMip - dstLimit;
+        if (from < 0 || to < 0) throw new InvalidOperationException(
+            "Mip " + srcMip + " of " + src.name + " is not loaded at this texture quality.");
+        if (srcLimit == dstLimit)
+        {
+            if (cmds == null) Graphics.CopyTexture(src, srcElement, from, dst, dstElement, to);
+            else cmds.CopyTexture(src, srcElement, from, dst, dstElement, to);
+            return;
+        }
+        // The rectangle is given without the limit applied
+        int width = Math.Max(1, src.width >> from), height = Math.Max(1, src.height >> from);
+        if (cmds == null) Graphics.CopyTexture(src, srcElement, from, 0, 0, width, height, dst, dstElement, to, 0, 0);
+        else cmds.CopyTexture(src, srcElement, from, 0, 0, width, height, dst, dstElement, to, 0, 0);
+    }
+
     // Copy `src` into `dst[idx]`, assuming that
     // `src` is full 2k texture into array that is
     // quality constrained (e.g. 1024 for half).
@@ -308,7 +367,7 @@ public static partial class OcbTextureUtils
         for (int m = 0; m < dst.mipmapCount; m++)
         {
             int sourceMip = Math.Min(offset + m, src.mipmapCount - 1);
-            cmds.CopyTexture(src, srcidx, sourceMip, dst, dstidx, m);
+            CopyMip(cmds, src, srcidx, sourceMip, dst, dstidx, m);
         }
     }
 

@@ -100,14 +100,15 @@ internal static class PaintNormalBC5
     {
         GraphicsFormat format = GraphicsFormatUtility.GetLinearFormat(source.graphicsFormat);
         var staging = new Texture2D(width, height, format, mipCount,
-            mipCount > 1 ? TextureCreationFlags.MipChain : TextureCreationFlags.None);
+            TextureCreationFlags.IgnoreMipmapLimit |
+            (mipCount > 1 ? TextureCreationFlags.MipChain : TextureCreationFlags.None));
         try
         {
             if (staging.mipmapCount < mipCount)
                 throw new InvalidOperationException("Normal staging texture has too few mip levels.");
             staging.Apply(false, true);
             for (int mip = 0; mip < mipCount; mip++)
-                Graphics.CopyTexture(source, sourceSlice, Math.Min(sourceMipOffset + mip, source.mipmapCount - 1), staging, 0, mip);
+                OcbTextureUtils.CopyMip(null, source, sourceSlice, Math.Min(sourceMipOffset + mip, source.mipmapCount - 1), staging, 0, mip);
             return ConvertSlice(staging, 0, width, height, mipCount, 0);
         }
         finally { UnityEngine.Object.Destroy(staging); }
@@ -124,6 +125,7 @@ internal static class PaintNormalBC5
         var result = new Texture2D(width, height, TextureFormat.BC5, mipCount > 1, true);
         try
         {
+            result.ignoreMipmapLimit = true;
             if (result.mipmapCount < mipCount)
                 throw new InvalidOperationException("BC5 normal texture has too few mip levels.");
             for (int mip = 0; mip < mipCount; mip++)
@@ -152,6 +154,7 @@ internal static class PaintNormalBC5
         var result = new Texture2D(source.width, source.height, TextureFormat.BC5, source.mipmapCount > 1, true);
         try
         {
+            result.ignoreMipmapLimit = true;
             for (int mip = 0; mip < source.mipmapCount; mip++)
                 Encode(source, slice, 1, mip, result, 0, mip, range);
             result.Apply(false, true);
@@ -182,7 +185,7 @@ internal static class PaintNormalBC5
             if (range.HasValue) converter.SetVector("NormalRange", range.Value);
             converter.SetInt("Width", width);
             converter.SetInt("Height", height);
-            converter.SetInt("Mip", sourceMip);
+            converter.SetInt("Mip", sourceMip - OcbTextureUtils.MipLimit(source));
             converter.SetInt("FirstSlice", firstSlice);
             converter.SetInt("BlocksX", blocksX);
             converter.SetInt("BlocksY", blocksY);

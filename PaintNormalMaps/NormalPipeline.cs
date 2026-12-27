@@ -258,7 +258,12 @@ internal static class PaintNormalPipeline
         GraphicsFormat format = GraphicsFormatUtility.GetLinearFormat(texture.graphicsFormat);
         if (!SystemInfo.IsFormatSupported(format, FormatUsage.Sample))
             throw new NotSupportedException("Cannot sample block paint normal source format " + format + ".");
-        if (!GraphicsFormatUtility.IsSRGBFormat(texture.graphicsFormat)) return texture;
+        if (!GraphicsFormatUtility.IsSRGBFormat(texture.graphicsFormat))
+        {
+            // Shaders number only the loaded levels
+            sourceMip -= OcbTextureUtils.MipLimit(texture);
+            return texture;
+        }
         int stageMip = 0, stageWidth = width, stageHeight = height;
         int blockWidth = (int)GraphicsFormatUtility.GetBlockWidth(format);
         int blockHeight = (int)GraphicsFormatUtility.GetBlockHeight(format);
@@ -273,7 +278,7 @@ internal static class PaintNormalPipeline
             (stageMip > 0 ? TextureCreationFlags.MipChain : TextureCreationFlags.None));
         stages.Add(stage);
         stage.Apply(false, true);
-        Graphics.CopyTexture(texture, slice, sourceMip, stage, 0, stageMip);
+        OcbTextureUtils.CopyMip(null, texture, slice, sourceMip, stage, 0, stageMip);
         slice = 0;
         sourceMip = stageMip;
         return stage;

@@ -512,7 +512,7 @@ internal static class CustomTexturesReload
                 {
                     if (copy.QualityMatched)
                         for (int mip = 0; mip < copy.Destination.mipmapCount; mip++)
-                            commands.CopyTexture(copy.Source, copy.SourceSlice, mip, copy.Destination, copy.Slice, mip);
+                            OcbTextureUtils.CopyMip(commands, copy.Source, copy.SourceSlice, mip, copy.Destination, copy.Slice, mip);
                     else OcbTextureUtils.PatchTexture(commands, copy.Destination, copy.Slice, copy.Source, copy.SourceSlice);
                 }
                 Graphics.ExecuteCommandBuffer(commands);
@@ -689,11 +689,10 @@ internal static class CustomTexturesReload
                         slice.SetPixels(pixels);
                     }
                     slice.Apply(true, false);
-                    if (bc1 || bc3) slice.Compress(true);
+                    OcbTextureUtils.UploadSource(slice, bc1 || bc3);
                     if (slice.mipmapCount < array.mipmapCount || (bc5 ? slice.format != TextureFormat.RGBA32 :
                         slice.format != array.format || slice.graphicsFormat != array.graphicsFormat))
                         throw new NotSupportedException("Image conversion did not produce block paint atlas format " + array.graphicsFormat + ".");
-                    slice.Apply(false, bc5 || !array.isReadable);
                     if (bc5 && normalRanges != null)
                     {
                         normalInputs.Add(slice);

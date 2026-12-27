@@ -14,3 +14,10 @@ Sample packs:
 
 - [OcbCustomTexturesPaints](https://github.com/OCB7D2D/OcbCustomTexturesPaints)
 - [OcbCustomTexturesPlants](https://github.com/OCB7D2D/OcbCustomTexturesPlants)
+
+## Testing texture changes
+
+Test changes to texture code at quarter texture quality too, including
+switching the quality in game. The game then loads only the smaller mips of 2D
+textures, and copy errors only show in `output.log` as lines without timestamp
+starting with `Graphics.`.

@@ -79,8 +79,7 @@ internal static class MissingPaintTexture
 
             generated.SetPixels32(pixels);
             generated.Apply(true, false);
-            generated.Compress(true);
-            generated.Apply(false, true);
+            OcbTextureUtils.UploadSource(generated, true);
             generated.name = "extended_missing_paint";
             return generated;
         }

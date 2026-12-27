@@ -120,8 +120,7 @@ public static partial class OcbTextureUtils
                         pixels[i] = color;
                     tex.SetPixels(pixels);
                     tex.Apply(true, false);
-                    tex.Compress(true);
-                    tex.Apply(false, false);
+                    UploadSource(tex, true);
                     return tex;
                 }
                 catch
@@ -207,8 +206,7 @@ public static partial class OcbTextureUtils
                             (pixels[i].a, pixels[i].g);
                     tex.SetPixels(pixels, m);
                 }
-                tex.Compress(true);
-                tex.Apply(false, false);
+                UploadSource(tex, true);
                 PatchTexture(cmds, dst, dstidx, tex, 0);
             }
             finally { UnityEngine.Object.Destroy(tex); }
