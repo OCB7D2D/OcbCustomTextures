@@ -12,7 +12,7 @@ using UnityEngine.Experimental.Rendering;
 /// </summary>
 public static class PaintSourceCheck
 {
-    public static readonly string[] Channels = { "albedo", "normal", "specular" };
+    public static readonly string[] Channels = { "albedo", "normal", "MOER" };
     public const int MaxErrors = 20;
     public const int MaxExamples = 5;
 
@@ -29,7 +29,7 @@ public static class PaintSourceCheck
         => Unusable.Contains((config, channel));
 
     public static TextureAssetUrl GetSource(TextureConfig config, int channel)
-        => channel == 0 ? config.Albedo : channel == 1 ? config.Normal : config.Specular;
+        => channel == 0 ? config.Albedo : channel == 1 ? config.Normal : config.MOER;
 
     /// <summary>Finds unusable sources and logs an error for each affected paint channel.</summary>
     /// <returns>Whether all sources can be used.</returns>

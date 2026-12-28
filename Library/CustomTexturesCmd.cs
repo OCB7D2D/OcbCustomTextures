@@ -22,7 +22,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
 
     public override string getDescription() => "Custom Textures";
 
-    public override string getHelp() => "Custom Textures\n  ct dump <mesh> [id] [albedo|normal|specular]\n  ct dump stop\n  ct shader [status|on|off|toggle|reload|load <bundle?asset>]\n  ct load shader [bundle?asset]\n  ct load texture <id> [unload|<albedo|normal|specular> <png>]\n";
+    public override string getHelp() => "Custom Textures\n  ct dump <mesh> [id] [albedo|normal|moer|aost]\n  ct dump stop\n  ct shader [status|on|off|toggle|reload|load <bundle?asset>]\n  ct load shader [bundle?asset]\n  ct load texture <id> [unload|<albedo|normal|moer> <png>]\n";
 
     // ####################################################################
     // ####################################################################
@@ -370,7 +370,7 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         }
         else if (atlas.specularTexture is Texture2D tex2d)
         {
-            Add(tex2d, 0, true, Output("atlas.specular.png"));
+            Add(tex2d, 0, true, Output(name == "grass" ? "atlas.aost.png" : "atlas.specular.png"));
         }
         else if (atlas.specularTexture != null)
         {
@@ -428,14 +428,15 @@ public class CustomTexturesCmd : ConsoleCmdAbstract
         string channel = null;
         for (int i = 2; i < _params.Count; i++)
         {
-            string value = _params[i] == "diffuse" ? "albedo" : _params[i] == "moer" ? "specular" : _params[i];
+            string value = _params[i].ToLowerInvariant();
+            value = value == "diffuse" ? "albedo" : value == "moer" || value == "aost" ? "specular" : value;
             if (id < 0 && name == "opaque" && int.TryParse(value,
                 System.Globalization.NumberStyles.None,
                 System.Globalization.CultureInfo.InvariantCulture, out int number)) id = number;
             else if (channel == null && (value == "albedo" || value == "normal" || value == "specular")) channel = value;
             else
             {
-                Log.Warning("[OcbCustomTextures] Use ct dump <mesh> [albedo|normal|specular], a texture ID only with opaque");
+                Log.Warning("[OcbCustomTextures] Use ct dump <mesh> [albedo|normal|moer|aost], a texture ID only with opaque");
                 return;
             }
         }

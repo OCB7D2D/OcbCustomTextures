@@ -1084,7 +1084,7 @@ public static class PaintTextures
         => PatchTextureAtlas(texture, ApplyNormalTextures, "normal", 1);
 
     static Texture2DArray PatchSpecular(Texture2DArray texture)
-        => PatchTextureAtlas(texture, ApplySpecularTexture, "specular", 2);
+        => PatchTextureAtlas(texture, ApplySpecularTexture, "moer", 2);
 
     // ####################################################################
     // ####################################################################
@@ -1374,7 +1374,7 @@ public static class PaintTextures
 
     static Texture2DArray[] ApplySpecularTexture(Texture2DArray texture,
         CommandBuffer cmds, List<Texture> temporaryTextures)
-        => ApplyTextures(texture, cmds, temporaryTextures, x => x.Specular,
+        => ApplyTextures(texture, cmds, temporaryTextures, x => x.MOER,
             "assets/defaultspecular.png", false, false);
 
     // ####################################################################

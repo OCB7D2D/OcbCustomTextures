@@ -20,7 +20,7 @@ named IDs should use a distinctive prefix.
 		<opaque id="my_pack_cedar" name="txName_my_pack_cedar">
 			<property name="Albedo" value="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/cedar_albedo.png"/>
 			<property name="Normal" value="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/cedar_normal.png"/>
-			<property name="Specular" value="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/cedar_moer.png"/>
+			<property name="MOER" value="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/cedar_moer.png"/>
 			<property name="PaintCost" value="1"/>
 		</opaque>
 	</append>
@@ -28,11 +28,12 @@ named IDs should use a distinctive prefix.
 ```
 
 Replace `MyPaintPack` with your mod folder name and use the exact asset paths
-in your bundle. `Albedo` is required. `Normal` and `Specular` are recommended;
+in your bundle. `Albedo` is required. `Normal` and `MOER` are recommended;
 if omitted, the game uses the core mod’s fallback textures. Standalone PNG file
 paths are also supported for paint channels, but bundling images is recommended
-for a distributable pack. The old property name `Diffuse` is still accepted,
-but `Albedo` is preferred and takes precedence if both are present.
+for a distributable pack. The old property names `Diffuse` and `Specular` are
+still accepted, but `Albedo` and `MOER` are preferred and take precedence if
+both are present. Versions before 1.1.0 only know `Specular` and ignore `MOER`.
 
 A block can refer to the named paint in `Config/blocks.xml`:
 
@@ -55,13 +56,13 @@ one image per tile and list the assets in top-to-bottom, left-to-right order,
 separated by commas. Keep the number and order of entries the same in every
 channel. For a named paint with integer grid dimensions, the number of images
 must equal `w` × `h`. For four tiles, set `w="2" h="2"` and provide four
-Albedo, Normal, and Specular images:
+Albedo, Normal, and MOER images:
 
 ```xml
 <opaque id="my_pack_large_stone" w="2" h="2">
 	<property name="Albedo" value="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/stone_00.png,assets/stone_01.png,assets/stone_10.png,assets/stone_11.png"/>
 	<property name="Normal" value="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/stone_n00.png,assets/stone_n01.png,assets/stone_n10.png,assets/stone_n11.png"/>
-	<property name="Specular" value="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/stone_m00.png,assets/stone_m01.png,assets/stone_m10.png,assets/stone_m11.png"/>
+	<property name="MOER" value="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/stone_m00.png,assets/stone_m01.png,assets/stone_m10.png,assets/stone_m11.png"/>
 </opaque>
 ```
 
@@ -148,9 +149,9 @@ levels; it does not create new source files.
 | --- | --- | --- |
 | Albedo | DXT1 / BC1 | Opaque RGB; no alpha channel. |
 | Normal | BC5 | X in red and Y in green, imported as linear. Needs the BC5 conversion of this mod, see [below](#normal-conversion-and-smoothing); without it only BC3 works. The vanilla DXTnm / BC3 format (Y in green, X in alpha) always works, but stores Y less precisely at the same size. Other sampleable formats can be used when X is red multiplied by alpha and Y is green. |
-| Specular (MOER) | DXT5 / BC3 | Four channels; see the packing guide below. |
+| MOER | DXT5 / BC3 | Four channels; see the packing guide below. |
 
-Unity may choose DXT1 for a Specular image with fully opaque alpha, but the
+Unity may choose DXT1 for a MOER image with fully opaque alpha, but the
 game expects DXT5/BC3. Set the compression format explicitly or use a nearly
 opaque roughness value such as 254. Disable albedo transparency when the
 texture has no alpha. Use [AssetStudio](https://github.com/Perfare/AssetStudio)
@@ -159,8 +160,8 @@ errors or visual artifacts.
 
 ![Unity texture settings](../Screens/unity-paint-texture-settings.png)
 
-![Overrule specular export
-settings](../Screens/unity-export-overrule-specular.png)
+![Overrule MOER export
+settings](../Screens/unity-export-overrule-moer.png)
 
 ![AssetStudio paint albedo](../Screens/asset-studio-paint-albedo.png)
 
@@ -171,7 +172,7 @@ settings](../Screens/unity-export-overrule-specular.png)
 A texture that can't be used does not stop the world from loading. The log names
 the paint, the texture and the reason, for example a wrong size or format. The
 paint then shows the missing-paint symbol for its Albedo, or a default Normal or
-Specular map. Replaced game textures keep their original instead. Only damaged
+MOER map. Replaced game textures keep their original instead. Only damaged
 image files still stop the world from loading.
 
 To also report textures that work, but could be better, add this while you are
@@ -190,10 +191,10 @@ affected textures and some examples. It reports image files and their size,
 textures that only fit the current texture quality, Read/Write enabled, a wrong
 color space, and normal maps in a less precise format than BC5.
 
-### Pack the Specular (MOER) map
+### Pack the MOER map
 
-The legacy channel name `Specular` is used for a packed material map. Pack
-these values into its RGBA channels:
+The `MOER` property (formerly `Specular`) takes a packed material map, named
+after the values in its RGBA channels:
 
 | Channel | Data |
 | --- | --- |
@@ -204,7 +205,7 @@ these values into its RGBA channels:
 
 Use DXT5/BC3 and sRGB. The blue channel modulates the Albedo for emission;
 there is no separate emission texture, so combine any emissive color with the
-Albedo. A missing Specular map uses the default fallback. Most materials need
+Albedo. A missing MOER map uses the default fallback. Most materials need
 some ambient occlusion; an all-black map may look too dark.
 
 ![Texture Channel Packer options](../Screens/unity-channel-packer-01.png)
@@ -216,11 +217,11 @@ Channel Packer](https://github.com/OCB7D2D/UnityTextureChannelPacker).
 
 For quick testing, a texture property can use
 `width:height:red:green:blue:alpha` instead of an image path. For example,
-`512:512:0:0:0:1` creates an opaque black Specular map, while
+`512:512:0:0:0:1` creates an opaque black MOER map, while
 `512:512:0.05:0.8:0:0.975` creates a dull surface. This is a runtime
 convenience, not recommended for production packs; generate and bundle the map
 instead. Generated normal maps use linear color space, while Albedo and
-Specular maps use sRGB.
+MOER maps use sRGB.
 
 ## Override an existing paint mosaic
 
@@ -237,19 +238,19 @@ current textures, and duplicate definitions for one channel are errors.
 		<opaque-texture id="65"
 			albedo="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/plywood_albedo.png"
 			normal="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/plywood_normal.png"
-			specular="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/plywood_moer.png"/>
+			moer="#@modfolder(MyPaintPack):Resources/PaintTextures.unity3d?assets/plywood_moer.png"/>
 	</append>
 </configs>
 ```
 
-The legacy attribute `diffuse` is also accepted. Bundle textures and standalone
-images can be used. For normal overrides, import the image as a linear default
-texture with X in red and Y in green (not as a Unity Normal Map asset). Albedo
-and Specular sources should be sRGB. Height overrides are not supported. Reload
-the world after changing override XML; image conversion and compression happen
-on the main thread and can delay loading. Overrides are reapplied when texture
-quality changes and take precedence over configured `<opaque>` sources for
-channels they specify.
+The legacy attributes `diffuse` and `specular` are also accepted. Bundle
+textures and standalone images can be used. For normal overrides, import the
+image as a linear default texture with X in red and Y in green (not as a Unity
+Normal Map asset). Albedo and MOER sources should be sRGB. Height overrides are
+not supported. Reload the world after changing override XML; image conversion
+and compression happen on the main thread and can delay loading. Overrides are
+reapplied when texture quality changes and take precedence over configured
+`<opaque>` sources for channels they specify.
 
 ## Advanced shader and normal options
 
@@ -278,7 +279,7 @@ converts normals to BC5. The mod can allocate up to four banks when the
 graphics device’s slice limit is reached (often 2,048 slices per bank).
 Additional banks and larger paint IDs consume more GPU memory; the mod logs
 estimated array memory at load time. For scale, one full 2,048-slice bank at
-512 × 512 with BC1 Albedo and BC3 Normal and Specular maps uses about 1.67 GiB.
+512 × 512 with BC1 Albedo and BC3 Normal and MOER maps uses about 1.67 GiB.
 Four full banks use about 6.67 GiB. These estimates exclude temporary
 allocations and other textures. The shader cannot be disabled while multiple
 banks or BC5 normals are active.

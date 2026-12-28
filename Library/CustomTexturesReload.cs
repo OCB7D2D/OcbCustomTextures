@@ -238,7 +238,7 @@ internal static class CustomTexturesReload
                 if (args.Count == 3) ReloadSources(id, false);
                 else if (args.Count == 4 && args[3] == "unload") ReloadSources(id, true);
                 else if (args.Count == 5) LoadPng(id, args[3], args[4]);
-                else Log.Warning("[OcbCustomTextures] Usage: ct load texture <id> [unload|<albedo|normal|specular> <png>]");
+                else Log.Warning("[OcbCustomTextures] Usage: ct load texture <id> [unload|<albedo|normal|moer> <png>]");
             }
             catch (Exception ex) when (IsExpectedError(ex))
             {
@@ -246,7 +246,7 @@ internal static class CustomTexturesReload
             }
             return;
         }
-        Log.Warning("[OcbCustomTextures] Usage: ct load shader [bundle?asset] | ct load texture <id> [unload|<albedo|normal|specular> <png>]");
+        Log.Warning("[OcbCustomTextures] Usage: ct load shader [bundle?asset] | ct load texture <id> [unload|<albedo|normal|moer> <png>]");
     }
 
     /// <summary>Reloads the paint shader and optionally selects a bundle asset.</summary>
@@ -416,7 +416,7 @@ internal static class CustomTexturesReload
             if (config.tiling.index >= mosaic.First + mosaic.Count ||
                 config.tiling.index + config.Length <= mosaic.First) continue;
             configs.Add(config);
-            foreach (TextureAssetUrl source in new[] { config.Albedo, config.Normal, config.Specular })
+            foreach (TextureAssetUrl source in new[] { config.Albedo, config.Normal, config.MOER })
                 if (source != null && source.Path.IsBundle && !string.IsNullOrEmpty(source.Path.BundlePath))
                     bundles.Add(source.Path.BundlePath);
         }
@@ -509,7 +509,7 @@ internal static class CustomTexturesReload
                     if (slice < mosaic.First || slice >= mosaic.First + mosaic.Count) continue;
                     AddCopy(copies, temporary, atlas, 0, slice, config.Albedo, i, "assets/defaultdiffuse.png", null);
                     AddCopy(copies, temporary, atlas, 1, slice, config.Normal, i, "assets/defaultnormal.png", normalSources);
-                    AddCopy(copies, temporary, atlas, 2, slice, config.Specular, i, "assets/defaultspecular.png", null);
+                    AddCopy(copies, temporary, atlas, 2, slice, config.MOER, i, "assets/defaultspecular.png", null);
                 }
             MarkModified(albedoBanks, mosaic, 0);
             MarkModified(normalBanks, mosaic, 1);
@@ -608,7 +608,7 @@ internal static class CustomTexturesReload
     /// The image must form a grid of square tiles matching the mosaic dimensions.
     /// </remarks>
     /// <param name="id">A block paint texture ID within the mosaic.</param>
-    /// <param name="type">The channel to replace: albedo, normal, or specular.</param>
+    /// <param name="type">The channel to replace: albedo, normal, or moer.</param>
     /// <param name="filename">The path to the standalone PNG file.</param>
     private static void LoadPng(int id, string type, string filename)
     {
@@ -619,7 +619,7 @@ internal static class CustomTexturesReload
             case "diffuse": case "albedo": channel = 0; break;
             case "normal": channel = 1; break;
             case "specular": case "moer": channel = 2; break;
-            default: throw new ArgumentException("Texture channel must be albedo, normal or specular.");
+            default: throw new ArgumentException("Texture channel must be albedo, normal or moer.");
         }
         string path = Path.GetFullPath(filename);
         if (!string.Equals(Path.GetExtension(path), ".png", StringComparison.OrdinalIgnoreCase))

@@ -10,14 +10,16 @@ using UnityEngine;
 /// </summary>
 internal static class PaintMosaicOverrides
 {
-    /// <summary>Associates one resolved atlas mosaic with its optional albedo, normal, and specular sources.</summary>
+    /// <summary>Associates one resolved atlas mosaic with its optional albedo, normal, and MOER sources.</summary>
     private sealed class Override
     {
         internal CustomTexturesReload.Mosaic Mosaic;
         internal readonly TextureAssetUrl[] Sources = new TextureAssetUrl[3];
     }
 
-    private static readonly string[] Channels = { "albedo", "normal", "specular" };
+    private static readonly string[] Channels = { "albedo", "normal", "moer" };
+    // Legacy attribute names, still accepted
+    private static readonly string[] LegacyChannels = { "diffuse", null, "specular" };
     private static List<XElement> definitions = new List<XElement>();
     private static List<Override> overrides = new List<Override>();
     private static readonly Dictionary<int, Override> OverridesByFirst = new Dictionary<int, Override>();
@@ -93,11 +95,11 @@ internal static class PaintMosaicOverrides
             for (int channel = 0; channel < Channels.Length; channel++)
             {
                 XAttribute attribute = definition.Attribute(Channels[channel]);
-                if (channel == 0)
+                if (LegacyChannels[channel] != null)
                 {
-                    XAttribute legacy = definition.Attribute("diffuse");
+                    XAttribute legacy = definition.Attribute(LegacyChannels[channel]);
                     if (attribute != null && legacy != null)
-                        throw new InvalidOperationException("Duplicate albedo source for block paint mosaic " + mosaic.First + ".");
+                        throw new InvalidOperationException("Duplicate " + Channels[channel] + " source for block paint mosaic " + mosaic.First + ".");
                     attribute = attribute ?? legacy;
                 }
                 if (attribute == null) continue;

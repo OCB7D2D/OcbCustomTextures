@@ -11,7 +11,7 @@ for working examples.
 Add a `<grass>` entry to `Config/painting.xml`. Give it a unique, stable named
 `id`; grass and block-paint IDs share a namespace, so do not reuse another
 pack’s ID. Each entry must provide exactly one image for each of the three
-channels: Albedo, Normal, and Specular. Grass entries do not accept
+channels: Albedo, Normal, and AOST. Grass entries do not accept
 comma-separated image lists.
 
 ```xml
@@ -20,7 +20,7 @@ comma-separated image lists.
 		<grass id="my_pack_poppy">
 			<property name="Albedo" value="#@modfolder(MyPlantPack):Resources/Plants.unity3d?assets/poppy_albedo.png"/>
 			<property name="Normal" value="#@modfolder(MyPlantPack):Resources/Plants.unity3d?assets/poppy_normal.png"/>
-			<property name="Specular" value="#@modfolder(MyPlantPack):Resources/Plants.unity3d?assets/poppy_specular.png"/>
+			<property name="AOST" value="#@modfolder(MyPlantPack):Resources/Plants.unity3d?assets/poppy_aost.png"/>
 		</grass>
 	</append>
 </configs>
@@ -28,13 +28,15 @@ comma-separated image lists.
 
 Replace `MyPlantPack` and the asset paths with the actual mod folder and bundle
 assets in your pack. `Albedo` is required for every texture configuration;
-`Normal` and `Specular` are also required for grass. `Diffuse` is accepted as a
-legacy alias for `Albedo`, but use `Albedo` for new packs.
+`Normal` and `AOST` are also required for grass. The old property names `Diffuse`
+and `Specular` are still accepted, but `Albedo` and `AOST` are preferred and take
+precedence if both are present. Versions before 1.1.0 only know `Specular` and
+reject grass entries that only have `AOST`.
 
 ## Prepare the three source images
 
 Each source image must be exactly 512 × 512 pixels. Export one Albedo, one
-Normal, and one Specular image per grass ID. The mod combines your entries with
+Normal, and one AOST image per grass ID. The mod combines your entries with
 the game’s existing atlas tiles and supplies the atlas padding and mipmaps; do
 not put multiple tiles into a single grass image or list several assets in one
 property. Adding many entries increases atlas dimensions and memory use;
@@ -42,7 +44,7 @@ loading fails with a diagnostic if the atlas exceeds the graphics device’s
 texture-size limit.
 
 Use a Normal texture that matches the game’s grass atlas convention. The
-Specular source feeds the game’s grass AOST material texture, so follow the
+AOST source feeds the game’s packed grass material texture, so follow the
 convention used by the original grass atlas. Unlike block-paint textures, grass
 sources are copied into the grass atlases and do not use the block-paint MOER
 packing or BC5 processing options described in the [paint

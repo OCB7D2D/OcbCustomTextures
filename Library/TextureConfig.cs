@@ -49,7 +49,9 @@ public class TextureConfig
     // Hold custom texture configs
     public TextureAssetUrl Albedo;
     public TextureAssetUrl Normal;
-    public TextureAssetUrl Specular;
+    // Packed material maps, `Specular` is the legacy name for both
+    public TextureAssetUrl MOER; // Only for block paints
+    public TextureAssetUrl AOST; // Only for grass
 
     // Number of texture slots (for block paints)
     // Some mesh atlases support texture tiling
@@ -59,7 +61,7 @@ public class TextureConfig
     // ####################################################################
     // ####################################################################
 
-    public TextureConfig(XElement xml, DynamicProperties props)
+    public TextureConfig(XElement xml, DynamicProperties props, bool grass = false)
     {
 
         Props = props;
@@ -121,15 +123,17 @@ public class TextureConfig
         if (Normal == null) this.Normal = null;
         else this.Normal = new TextureAssetUrl(Normal);
 
-        string Specular = props.Contains("Specular") ?
-            props.GetString("Specular") : null;
-        if (Specular == null) this.Specular = null;
-        else this.Specular = new TextureAssetUrl(Specular);
+        string packedName = grass ? "AOST" : "MOER";
+        string packed = props.Contains(packedName) ? props.GetString(packedName) :
+            props.Contains("Specular") ? props.GetString("Specular") : null;
+        TextureAssetUrl packedUrl = packed == null ? null : new TextureAssetUrl(packed);
+        if (grass) AOST = packedUrl;
+        else MOER = packedUrl;
 
         if (this.Normal != null && this.Normal.Assets.Length != this.Length)
             throw new Exception("Amount of normal maps different than albedo maps!");
-        if (this.Specular != null && this.Specular.Assets.Length != this.Length)
-            throw new Exception("Amount of specular maps different than albedo maps!");
+        if (packedUrl != null && packedUrl.Assets.Length != this.Length)
+            throw new Exception("Amount of " + packedName + " maps different than albedo maps!");
 
         tiling.index = -1;
     }

@@ -7,18 +7,19 @@ below use the shorter `ct` alias.
 ## Dump a texture atlas
 
 ```text
-ct dump <mesh> [id] [albedo|normal|specular]
+ct dump <mesh> [id] [albedo|normal|moer|aost]
 ct dump stop
 ```
 
 Supported mesh names are `opaque`, `terrain`, `grass`, `models`, `transparent`,
 `water`, and `decals`. A dump writes PNGs under `export/<mesh>` in the game
-directory; block-paint output includes albedo, normal, and Specular/MOER
-slices, with albedo files using the `.albedo.png` suffix.
+directory; block-paint output includes albedo, normal, and MOER slices, with
+albedo files using the `.albedo.png` suffix. Grass output includes the albedo,
+normal, and AOST atlases.
 
-Add `albedo`, `normal`, or `specular` to dump only that channel (`diffuse` and
-`moer` are accepted as aliases). For `opaque`, add a numeric texture ID from
-`ct uvs opaque` to dump only the tiles of that mosaic:
+Add `albedo`, `normal`, or `moer` (`aost` for grass) to dump only that channel;
+`diffuse` and `specular` are accepted as aliases. For `opaque`, add a numeric
+texture ID from `ct uvs opaque` to dump only the tiles of that mosaic:
 
 ```text
 ct dump opaque normal
@@ -76,7 +77,7 @@ guide](paint-textures.md) before substituting a shader bundle.
 ```text
 ct load texture <id>
 ct load texture <id> unload
-ct load texture <id> <albedo|normal|specular> <image.png>
+ct load texture <id> <albedo|normal|moer> <image.png>
 ```
 
 These commands require an active client world with the block-paint arrays
@@ -91,7 +92,7 @@ reloads or replaces the entire tile mosaic containing that ID.
   cache without destroying textures already in use. Replace the bundle files,
   then run the first command to load them again.
 - The channel form temporarily replaces one mosaic channel from a standalone
-  PNG file. `diffuse` aliases `albedo`, and `moer` aliases `specular`. The
+  PNG file. `diffuse` aliases `albedo`, and `specular` aliases `moer`. The
   PNG must be a grid of square tiles matching the mosaic, in top-to-bottom,
   left-to-right order. Normal PNGs use RGB normal encoding; the loader moves
   X into alpha for the block-paint conversion path. If loading fails, it

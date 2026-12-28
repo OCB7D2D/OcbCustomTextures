@@ -55,13 +55,13 @@ public static class GrassTextures
         {
             if (el.Name != "grass") continue;
             var props = OcbCustomTextures.GetDynamicProperties(el);
-            var texture = new TextureConfig(el, props);
+            var texture = new TextureConfig(el, props, true);
             if (texture.Length != 1)
                 throw new InvalidOperationException(
                     $"Grass texture '{texture.ID}' must specify exactly one texture per channel.");
-            if (texture.Normal == null || texture.Specular == null)
+            if (texture.Normal == null || texture.AOST == null)
                 throw new InvalidOperationException(
-                    $"Grass texture '{texture.ID}' requires Normal and Specular maps.");
+                    $"Grass texture '{texture.ID}' requires Normal and AOST maps.");
             CustomGrass.Add(texture);
         }
         // Init config right away
@@ -334,7 +334,7 @@ public static class GrassTextures
                 parts.Add(atlas.Tiling.uv.x.ToString("R") + "," + atlas.Tiling.uv.y.ToString("R"));
             else if (tile is TilingTexture texture)
                 foreach (TextureAssetUrl url in new[] {
-                    texture.Cfg.Albedo, texture.Cfg.Normal, texture.Cfg.Specular })
+                    texture.Cfg.Albedo, texture.Cfg.Normal, texture.Cfg.AOST })
                 {
                     string file = url.Path.IsBundle ? url.Path.BundlePath : url.Assets[0];
                     string stamp = GrassAtlasCache.Stamp(file);
@@ -438,7 +438,7 @@ public static class GrassTextures
                     tile.Dst.y * GrassTileStride + GrassTileInset);
                 texture.Cfg.Albedo.CopyTo(albedo, to.x, to.y, GrassTextureSize);
                 texture.Cfg.Normal.CopyTo(normal, to.x, to.y, GrassTextureSize);
-                texture.Cfg.Specular.CopyTo(aost, to.x, to.y, GrassTextureSize);
+                texture.Cfg.AOST.CopyTo(aost, to.x, to.y, GrassTextureSize);
             }
         }
 
