@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using UnityEngine;
 
@@ -14,6 +16,11 @@ public class TextureAssetUrl
 
     public DataLoader.DataPathIdentifier Path;
     public string[] Assets;
+    // Grid of the tiles in one image that covers the whole paint, otherwise zero
+    public int Columns, Rows;
+    // Textures created for this source, only valid for the list that owns them
+    public Texture[] Loaded;
+    public List<Texture> LoadedOwner;
     private const long MaximumTextureFileBytes = 64L * 1024 * 1024;
 
     // ####################################################################
@@ -36,6 +43,60 @@ public class TextureAssetUrl
         for (int i = 0; i < Assets.Length; i++)
             if (string.IsNullOrWhiteSpace(Assets[i]))
                 throw new ArgumentException("Texture asset list contains an empty asset name.", nameof(url));
+        if (!Path.IsBundle && Assets.Length > 1) ResolveFiles(url.Split(','));
+    }
+
+    // The game only resolves the first `@modfolder` of a list. Files without one
+    // are looked up in the mod of the first file, or else in the game folder.
+    private void ResolveFiles(string[] files)
+    {
+        const string reference = "@modfolder(";
+        string mod = null;
+        foreach (string file in files)
+        {
+            int start = file.IndexOf(reference, StringComparison.OrdinalIgnoreCase);
+            int end = start < 0 ? -1 : file.IndexOf("):", start, StringComparison.Ordinal);
+            if (end < 0) continue;
+            mod = ModManager.GetMod(file.Substring(start + reference.Length, end - start - reference.Length), true)?.Path;
+            break;
+        }
+        for (int i = 0; i < files.Length; i++)
+        {
+            string file = files[i].Trim();
+            if (file.IndexOf(reference, StringComparison.OrdinalIgnoreCase) >= 0)
+                Assets[i] = ModManager.PatchModPathString(file) ?? file;
+            else
+            {
+                Assets[i] = file;
+                if (mod == null || PaintSourceCheck.IsGenerated(file) || System.IO.Path.IsPathRooted(file)) continue;
+                string path = mod + "/" + file;
+                if (File.Exists(path) || !File.Exists(file)) Assets[i] = path;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Lets a single entry stand for all tiles of a paint. That is either a color,
+    /// a texture array like `lava.png[4]` starting at that slice, or a texture that
+    /// turns out to be an array or an image to cut once it is loaded.
+    /// </summary>
+    public void ExpandTiles(int columns, int rows)
+    {
+        int count = columns * rows;
+        if (count < 2 || Assets.Length != 1) return;
+        string name = Assets[0];
+        int start = Path.IsBundle && name.EndsWith("]") ? name.LastIndexOf('[') : -1;
+        // Invalid slices are reported once the texture is loaded
+        int first = 0;
+        if (start >= 0 && (!int.TryParse(name.Substring(start + 1, name.Length - start - 2),
+            NumberStyles.None, CultureInfo.InvariantCulture, out first) || first > int.MaxValue - count)) return;
+        Assets = new string[count];
+        for (int i = 0; i < count; i++)
+            Assets[i] = start < 0 ? name : name.Substring(0, start) +
+                "[" + (first + i).ToString(CultureInfo.InvariantCulture) + "]";
+        if (start >= 0 || !Path.IsBundle && PaintSourceCheck.IsGenerated(name)) return;
+        Columns = columns;
+        Rows = rows;
     }
 
     // Read every time; keeping the file contents around would only use memory
@@ -100,10 +161,16 @@ public class TextureAssetUrl
             var tex = new Texture2D(2, 2, TextureFormat.RGBA32, true, linear);
             try
             {
-                tex.ignoreMipmapLimit = true;
-                if (!tex.LoadImage(data, !keepPixels))
-                    throw new InvalidDataException(
-                        $"Unable to decode texture image '{Assets[index]}'.");
+                // Decoding resets the exemption from the texture quality, which can
+                // only be set again while the texture is readable
+                bool limited = QualitySettings.globalTextureMipmapLimit > 0;
+                if (!tex.LoadImage(data, !keepPixels && !limited))
+                    throw new InvalidDataException("it can't be decoded, the image is damaged or not a PNG or JPG file.");
+                if (limited)
+                {
+                    tex.ignoreMipmapLimit = true;
+                    tex.Apply(false, !keepPixels);
+                }
                 if (tex.width > maximumTextureDimension || tex.height > maximumTextureDimension)
                     throw new InvalidDataException(
                         $"Texture image '{Assets[index]}' exceeds the {maximumTextureDimension}px dimension limit.");

@@ -158,7 +158,6 @@ public static class PaintTextures
             throw new InvalidOperationException("Block paint configuration changed while reloading an already-patched atlas; restart the game to apply changes.");
 
         PaintShader.InvalidateMosaicLookup();
-        PaintMosaicOverrides.Reset();
         if (!reuseAtlas)
         {
             CustomTexturesReload.RestoreOriginalSlices();
@@ -253,7 +252,7 @@ public static class PaintTextures
             PaintNormalTreatment.ParseOpaque(el, props);
             if (PaintNormalTreatment.IsTreatmentOnly(el, props)) continue;
             var texture = new TextureConfig(el, props);
-            if (!numeric) ValidatePaintMosaic(texture);
+            if (!texture.IsOverride) ValidatePaintMosaic(texture);
             PaintConfigs[texture.ID] = texture;
         }
         PaintIdMappings.PrepareForLoad();
@@ -274,6 +273,31 @@ public static class PaintTextures
 
     // ####################################################################
     // ####################################################################
+
+    // Game textures have a fixed number of tiles. Returns what is wrong, or null.
+    static string SetOverrideTiles(TextureConfig cfg, UVRectTiling texture)
+    {
+        if (string.IsNullOrEmpty(texture.textureName)) return "this ID is not used by the game.";
+        var original = new TextureConfig(texture);
+        bool known = original.TryGetMosaicSize(out int columns, out int rows);
+        bool single = Array.Exists(new[] { cfg.Albedo, cfg.Normal, cfg.MOER }, source => source != null && source.Assets.Length == 1);
+        try { cfg.SetTiles(known ? new Vector2Int(columns, rows) : Vector2Int.zero); }
+        catch (InvalidOperationException ex) { return ex.Message; }
+        if (!known) return null;
+        if (cfg.HasSize && (Math.Abs(cfg.tiling.uv.width - columns) > 0.001f || Math.Abs(cfg.tiling.uv.height - rows) > 0.001f))
+        {
+            string size = string.Format("it has {0}x{1} tiles, not {2}x{3}.", columns, rows, cfg.tiling.uv.width, cfg.tiling.uv.height);
+            // Lists only depend on the number of tiles
+            if (single) return size;
+            Log.Warning("[OcbCustomTextures] Wrong size for block paint texture '{0}': {1}", cfg.ID, size);
+        }
+        if (cfg.Length > columns * rows)
+            return string.Format("it has {0}x{1} tiles, but {2} are given.", columns, rows, cfg.Length);
+        if (cfg.Length < columns * rows)
+            Log.Warning("[OcbCustomTextures] Only replacing {0} of {1}x{2} tiles of block paint texture '{3}'.",
+                cfg.Length, columns, rows, cfg.ID);
+        return null;
+    }
 
     static int GetFreePaintID()
     {
@@ -491,17 +515,21 @@ public static class PaintTextures
         if (BlockTextureData.list.Length < ExtendedPaintIds.PaintIdCapacity)
             Array.Resize(ref BlockTextureData.list, ExtendedPaintIds.PaintIdCapacity);
         var activePaintIds = new HashSet<int>();
-        foreach (TextureConfig cfg in PaintConfigs.Values)
+        foreach (TextureConfig cfg in new List<TextureConfig>(PaintConfigs.Values))
         {
             if (long.TryParse(cfg.ID, System.Globalization.NumberStyles.Integer,
                 System.Globalization.CultureInfo.InvariantCulture, out long idx))
             {
-                if ((ulong)idx >= (ulong)atlas.uvMapping.Length)
-                    throw new ArgumentOutOfRangeException(nameof(cfg.ID), idx,
-                        "Overwrite texture ID is outside the atlas mapping range.");
-
+                bool exists = (ulong)idx < (ulong)atlas.uvMapping.Length;
                 // overwrite existing texture with new patch
-                cfg.tiling.index = atlas.uvMapping[(int)idx].index;
+                if (exists) cfg.tiling.index = atlas.uvMapping[(int)idx].index;
+                string problem = SetOverrideTiles(cfg, exists ? atlas.uvMapping[(int)idx] : default(UVRectTiling));
+                if (problem != null)
+                {
+                    PaintConfigs.Remove(cfg.ID);
+                    if (!isDedicatedServer)
+                        Log.Error("[OcbCustomTextures] Can't replace block paint texture '{0}': {1}", cfg.ID, problem);
+                }
                 // ToDo: allow to overwrite any other data?
                 // Can already be done with xml patching!
             }
@@ -587,7 +615,6 @@ public static class PaintTextures
         {
             paintMappingAtlas = (TextureAtlasBlocks)paint.textureAtlas;
             Ready = !isDedicatedServer;
-            PaintMosaicOverrides.ApplyIfReady();
             PaintShader.ApplyIfReady();
         }
         catch
@@ -609,7 +636,6 @@ public static class PaintTextures
         if (!InitializationPending || InitializationRunning) return;
         if (allowPreviousConfiguration && PaintShader.HasWorldConfiguration)
         {
-            PaintShader.RestoreMosaicConfiguration();
             CompletePendingInitialization();
             if (!InitializationPending) return;
         }
@@ -699,7 +725,6 @@ public static class PaintTextures
             paintGeneration++;
             releaseRunningPass?.Invoke();
             releaseRunningPass = null;
-            PaintMosaicOverrides.Reset();
             PaintNormalTreatment.Reset();
             PaintNormalPipeline.ClearKernelCache();
             PaintNormalRanges.Clear(lastNormalBank);
@@ -877,14 +902,15 @@ public static class PaintTextures
         releaseRunningPass = release;
         try
         {
-            PaintSourceCheck.Run(PaintConfigs.Values, albedo2Darr, norm2Darr, spec2Darr);
+            bool convertNormals = norm2Darr.format == TextureFormat.DXT5 && PaintNormalBC5.IsAvailable();
+            PaintSourceCheck.Run(PaintConfigs.Values, new[] { temporaryTextures,
+                convertNormals ? normalOwned : temporaryTextures, temporaryTextures }, albedo2Darr, norm2Darr, spec2Darr);
             PaintSourceCheck.Report(PaintConfigs.Values, albedo2Darr, norm2Darr, spec2Darr);
             sourceMips = LoadSourceMips(PaintConfigs.Values, MissingPaintTexture.IsRequired,
                 albedo2Darr, norm2Darr, spec2Darr);
             albedoBanks = ApplyAlbedoTextures(albedo2Darr, cmds, temporaryTextures);
             using (ResetQualitySettings reset = new ResetQualitySettings())
             {
-                bool convertNormals = norm2Darr.format == TextureFormat.DXT5 && PaintNormalBC5.IsAvailable();
                 if (PaintNormalTreatment.Configured && (!convertNormals || !PaintNormalBC5.RangeAvailable))
                     throw new InvalidOperationException("Block paint normal treatment requires range-remapped BC5 and an updated converter bundle.");
                 if (convertNormals)
@@ -1214,7 +1240,7 @@ public static class PaintTextures
     {
         if (!Ready || GameManager.IsDedicatedServer) return texture;
         if (!texture.name.StartsWith("ta_opaque")) return texture;
-        if (channelIndex != 1 && PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired && !PaintMosaicOverrides.HasOverrides)
+        if (channelIndex != 1 && PaintConfigs.Count == 0 && !MissingPaintTexture.IsRequired)
         {
             RememberPaintBank(channelIndex, texture);
             return texture;
@@ -1232,9 +1258,10 @@ public static class PaintTextures
             {
                 var atlas = new Texture2DArray[ExtraBanks.Length];
                 atlas[channelIndex] = texture;
-                PaintSourceCheck.Run(PaintConfigs.Values, atlas);
-                sourceMips = LoadSourceMips(PaintConfigs.Values, MissingPaintTexture.IsRequired, atlas);
                 bool convertNormals = channelIndex == 1 && texture.format == TextureFormat.DXT5 && PaintNormalBC5.IsAvailable();
+                List<Texture> created = convertNormals ? normalOwned : temporaryTextures;
+                PaintSourceCheck.Run(PaintConfigs.Values, new[] { created, created, created }, atlas);
+                sourceMips = LoadSourceMips(PaintConfigs.Values, MissingPaintTexture.IsRequired, atlas);
                 if (channelIndex == 1 && PaintNormalTreatment.Configured && (!convertNormals || !PaintNormalBC5.RangeAvailable))
                     throw new InvalidOperationException("Block paint normal treatment requires range-remapped BC5 and an updated converter bundle.");
                 if (convertNormals)
@@ -1252,7 +1279,6 @@ public static class PaintTextures
                 bool estimated = TryGetTextureArrayUsageBytes(
                     texture, banks, out long totalBytes, out long addedBytes);
                 previous = ReplaceExtraBanks(channelIndex, banks);
-                PaintMosaicOverrides.ApplyChannel(banks[0], channel);
                 OcbCustomTextures.ReleaseTexture(texture, banks[0]);
                 RetireExtraBanks(previous);
                 installed = true;
@@ -1313,9 +1339,12 @@ public static class PaintTextures
         // Nothing is limited at full quality
         if (QualitySettings.globalTextureMipmapLimit <= 0) return null;
         var required = new RequiredMips();
-        void Add(Texture source, Texture destination)
+        void Add(Texture texture, Texture destination, TextureAssetUrl source = null)
         {
-            if (source != null) required.Add(source, OcbTextureUtils.GetMipMapOffset(source, destination));
+            if (texture == null) return;
+            int columns = 1, rows = 1;
+            if (source != null) PaintSourceCheck.GetGrid(source, texture, out columns, out rows);
+            required.Add(texture, OcbTextureUtils.GetMipMapOffset(texture.width / columns, texture.height / rows, destination));
         }
         for (int channel = 0; channel < atlas.Length; channel++)
         {
@@ -1324,10 +1353,10 @@ public static class PaintTextures
             foreach (TextureConfig config in configs)
             {
                 TextureAssetUrl source = PaintSourceCheck.GetSource(config, channel);
-                if (source == null || PaintSourceCheck.IsUnusable(config, channel)) fallback = true;
+                if (source == null || PaintSourceCheck.IsUnusable(config, channel)) fallback |= !config.IsOverride;
                 else if (source.Path.IsBundle)
                     for (int i = 0; i < source.Assets.Length; i++)
-                        Add(OcbTextureUtils.LoadTextureSource(source, i, channel == 1, out int _), atlas[channel]);
+                        Add(OcbTextureUtils.LoadTextureSource(source, i, channel == 1, out int _), atlas[channel], source);
             }
             if (fallback)
                 Add(LoadTexture(OcbCustomTextures.CommonBundle, FallbackTextures[channel], out int _), atlas[channel]);
@@ -1358,7 +1387,7 @@ public static class PaintTextures
         {
             bool unusable = PaintSourceCheck.IsUnusable(config, 1);
             // Overridden game paints then keep their original texture
-            if (unusable && config.tiling.index < builtinPaints) continue;
+            if ((unusable || config.Normal == null) && config.IsOverride) continue;
             for (int i = 0; i < config.Length; i++)
                 SetNormalSource(sources, owned, original, config.tiling.index + i,
                     unusable ? null : config.Normal, i, offset);
@@ -1373,15 +1402,16 @@ public static class PaintTextures
     static void SetNormalSource(PaintNormalPipeline.Source[] sources, List<Texture> owned,
         Texture2DArray original, int slice, TextureAssetUrl source, int index, int mipOffset)
     {
-        Texture texture = source != null ? OcbTextureUtils.LoadTextureSource(source, index, true, out int sourceSlice)
+        Texture texture = source != null ? OcbTextureUtils.LoadTile(source, index, true, original, owned, out int sourceSlice)
             : LoadTexture(OcbCustomTextures.CommonBundle, "assets/defaultnormal.png", out sourceSlice);
-        if (texture != null && source != null && !source.Path.IsBundle) owned.Add(texture);
         if (slice < 0 || slice >= sources.Length || texture == null)
             throw new InvalidOperationException("Missing or invalid block paint normal source for slice " + slice + ".");
         if (source != null && !source.Path.IsBundle &&
             (mipOffset >= texture.mipmapCount || texture.mipmapCount - mipOffset < original.mipmapCount ||
              Math.Max(1, texture.width >> mipOffset) != original.width ||
-             Math.Max(1, texture.height >> mipOffset) != original.height))
+             Math.Max(1, texture.height >> mipOffset) != original.height ||
+             // Unity loads PNG files as ARGB32, which shaders may not be able to read
+             !SystemInfo.IsFormatSupported(texture.graphicsFormat, UnityEngine.Experimental.Rendering.FormatUsage.Sample)))
         {
             texture = OcbTextureUtils.ConvertStandaloneSource(texture, original, true, true);
             owned.Add(texture);
@@ -1433,7 +1463,7 @@ public static class PaintTextures
             {
                 bool unusable = PaintSourceCheck.IsUnusable(cfg, albedo ? 0 : linear ? 1 : 2);
                 // Overridden game paints then keep their original texture
-                if (unusable && cfg.tiling.index < builtinPaints) continue;
+                if ((unusable || lookup(cfg) == null) && cfg.IsOverride) continue;
                 for (int i = 0; i < cfg.Length; i++)
                 {
                     int slice = cfg.tiling.index + i;
@@ -1489,12 +1519,10 @@ public static class PaintTextures
         UVRectTiling tiling, int i, string fallback, bool linear, bool convertNormal)
     {
         if (src == null && string.IsNullOrEmpty(fallback)) return;
-        var tex = src != null ? OcbTextureUtils.LoadTextureSource(src, i, linear, out int srcidx)
-            : LoadTexture(OcbCustomTextures.CommonBundle, fallback, out srcidx);
-        if (tex != null && src != null && !src.Path.IsBundle)
-            temporaryTextures.Add(tex);
         int virtualSlice = tiling.index + i;
         Texture2DArray destination = banks[virtualSlice / BankSize];
+        var tex = src != null ? OcbTextureUtils.LoadTile(src, i, linear, destination, temporaryTextures, out int srcidx)
+            : LoadTexture(OcbCustomTextures.CommonBundle, fallback, out srcidx);
         int slice = virtualSlice % BankSize;
         bool destinationMatched = tex is Texture2D exact &&
             exact.format == destination.format && exact.width == destination.width &&

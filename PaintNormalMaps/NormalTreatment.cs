@@ -84,7 +84,8 @@ internal static class PaintNormalTreatment
 
     internal static bool IsTreatmentOnly(XElement element, DynamicProperties props)
     {
-        if (props.Contains("Albedo") || props.Contains("Diffuse") ||
+        if (props.Contains("Albedo") || props.Contains("Diffuse") || props.Contains("Normal") ||
+            props.Contains("MOER") || props.Contains("Specular") ||
             (!props.Contains("NormalBlur") && !props.Contains("NormalStrength") && !props.Contains("NormalMipFloor")) ||
             !int.TryParse((string)element.Attribute("id"), NumberStyles.None, CultureInfo.InvariantCulture, out _))
             return false;

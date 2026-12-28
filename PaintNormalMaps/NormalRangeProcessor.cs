@@ -49,7 +49,6 @@ internal static class PaintNormalRangeProcessor
 
     public static bool Excluded(PaintNormalSmoothing.Plan plan, CustomTexturesReload.Mosaic group)
     {
-        if (PaintMosaicOverrides.HasNormalOverride(group.First)) return true;
         for (int i = 0; i < group.Count; i++)
             if (plan.Excluded[group.First + i]) return true;
         return false;
@@ -66,7 +65,7 @@ internal static class PaintNormalRangeProcessor
     {
         var overwritten = new bool[sources.Length];
         foreach (var group in PaintNormalSmoothing.GetGroups(mesh, sources.Length))
-            if (!PaintMosaicOverrides.HasNormalOverride(group.First) && NeedsRange(sources, group))
+            if (NeedsRange(sources, group))
                 for (int i = 0; i < group.Count; i++) overwritten[group.First + i] = true;
         return overwritten;
     }

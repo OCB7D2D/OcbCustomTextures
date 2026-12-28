@@ -265,11 +265,17 @@ public static partial class OcbTextureUtils
         return quality > 2 ? 2 : quality;
     }
 
-    // Source mip for the largest destination mip. Sources are authored for full
-    // quality, unless they already have the size of the reduced destination.
+    // Source mip for the largest destination mip. Larger sources have one with
+    // the right size, if they are a power of two larger.
     public static int GetMipMapOffset(Texture source, Texture destination)
-        => source.width == destination.width && source.height == destination.height
-            ? 0 : GetMipMapOffset();
+        => GetMipMapOffset(source.width, source.height, destination);
+
+    public static int GetMipMapOffset(int width, int height, Texture destination)
+    {
+        for (int mip = 0; width >> mip >= destination.width && height >> mip >= destination.height; mip++)
+            if (width >> mip == destination.width && height >> mip == destination.height) return mip;
+        return GetMipMapOffset();
+    }
 
     public static NativeArray<byte> GetPixelData(Texture src, int idx, int mip = 0)
     {

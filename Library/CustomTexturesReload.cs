@@ -420,8 +420,7 @@ internal static class CustomTexturesReload
                 if (source != null && source.Path.IsBundle && !string.IsNullOrEmpty(source.Path.BundlePath))
                     bundles.Add(source.Path.BundlePath);
         }
-        bool hasMosaic = PaintMosaicOverrides.AddBundles(mosaic, bundles);
-        if (configs.Count == 0 && !hasMosaic)
+        if (configs.Count == 0)
             throw new InvalidOperationException("No custom block paint texture source is configured for ID " + id + ".");
         ReleaseBundles(bundles);
         if (unloadOnly)
@@ -433,16 +432,16 @@ internal static class CustomTexturesReload
         {
             PaintNormalSmoothing.Plan smoothing = null;
             OcbTextureUtils.FullTextureQuality sourceMips = null;
+            var temporary = new List<Texture>();
             try
             {
                 // The sources may have been fixed since the world was loaded
-                if (!PaintSourceCheck.Run(configs, mesh.textureAtlas.diffuseTexture as Texture2DArray,
+                if (!PaintSourceCheck.Run(configs, new[] { temporary, temporary, temporary }, mesh.textureAtlas.diffuseTexture as Texture2DArray,
                     mesh.textureAtlas.normalTexture as Texture2DArray, mesh.textureAtlas.specularTexture as Texture2DArray))
                     throw new InvalidOperationException("Block paint texture ID " + id + " still has unusable sources.");
                 sourceMips = PaintTextures.LoadSourceMips(configs, false, mesh.textureAtlas.diffuseTexture,
                     mesh.textureAtlas.normalTexture, mesh.textureAtlas.specularTexture);
-                smoothing = ReloadMosaic(mesh, mosaic, configs);
-                PaintMosaicOverrides.ApplyMosaic(mesh, mosaic);
+                smoothing = ReloadMosaic(mesh, mosaic, configs, temporary);
                 if (smoothing != null &&
                     (PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Off || smoothing.Ranges != null))
                     PaintNormalSmoothing.RunNow(smoothing, mesh);
@@ -451,6 +450,7 @@ internal static class CustomTexturesReload
             finally
             {
                 smoothing?.Dispose();
+                foreach (Texture texture in temporary) UnityEngine.Object.Destroy(texture);
                 sourceMips?.Dispose();
             }
         });
@@ -480,17 +480,19 @@ internal static class CustomTexturesReload
         return banks;
     }
 
-    private static PaintNormalSmoothing.Plan ReloadMosaic(MeshDescription mesh, Mosaic mosaic, List<TextureConfig> configs)
+    private static PaintNormalSmoothing.Plan ReloadMosaic(MeshDescription mesh, Mosaic mosaic,
+        List<TextureConfig> configs, List<Texture> temporary)
     {
         TextureAtlas atlas = mesh.textureAtlas;
         var albedoBanks = GetMosaicBanks(atlas.diffuseTexture as Texture2DArray, mosaic, 0);
         var normalBanks = GetMosaicBanks(atlas.normalTexture as Texture2DArray, mosaic, 1);
         var specularBanks = GetMosaicBanks(atlas.specularTexture as Texture2DArray, mosaic, 2);
-        if (configs.Count == 0) return null;
+        // Game textures keep the channels that are not replaced
+        bool hasNormals = configs.Exists(config => !config.IsOverride || config.Normal != null);
         PaintNormalPipeline.Source[] normalSources = null;
         if (normalBanks[0].format == TextureFormat.BC5 &&
             (PaintNormalPipeline.Mode != PaintNormalPipeline.SmoothingMode.Off || PaintNormalRanges.Get(normalBanks[0]) != null) &&
-            !PaintMosaicOverrides.HasNormalOverride(mosaic.First))
+            hasNormals)
         {
             normalSources = new PaintNormalPipeline.Source[PaintTextures.SliceCount];
             for (int i = 0; i < normalSources.Length; i++)
@@ -498,7 +500,6 @@ internal static class CustomTexturesReload
                     { Texture = normalBanks[i / PaintTextures.BankSize], Slice = i % PaintTextures.BankSize };
         }
         var copies = new List<TextureCopy>();
-        var temporary = new List<Texture>();
         var commands = new CommandBuffer();
         try
         {
@@ -507,15 +508,15 @@ internal static class CustomTexturesReload
                 {
                     int slice = config.tiling.index + i;
                     if (slice < mosaic.First || slice >= mosaic.First + mosaic.Count) continue;
-                    AddCopy(copies, temporary, atlas, 0, slice, config.Albedo, i, "assets/defaultdiffuse.png", null);
-                    AddCopy(copies, temporary, atlas, 1, slice, config.Normal, i, "assets/defaultnormal.png", normalSources);
-                    AddCopy(copies, temporary, atlas, 2, slice, config.MOER, i, "assets/defaultspecular.png", null);
+                    if (config.Albedo != null || !config.IsOverride) AddCopy(copies, temporary, atlas, 0, slice, config.Albedo, i, "assets/defaultdiffuse.png", null);
+                    if (config.Normal != null || !config.IsOverride) AddCopy(copies, temporary, atlas, 1, slice, config.Normal, i, "assets/defaultnormal.png", normalSources);
+                    if (config.MOER != null || !config.IsOverride) AddCopy(copies, temporary, atlas, 2, slice, config.MOER, i, "assets/defaultspecular.png", null);
                 }
             MarkModified(albedoBanks, mosaic, 0);
-            MarkModified(normalBanks, mosaic, 1);
+            if (hasNormals) MarkModified(normalBanks, mosaic, 1);
             MarkModified(specularBanks, mosaic, 2);
             PaintNormalRanges ranges = PaintNormalRanges.Get(normalBanks[0]);
-            if (ranges != null) ranges.RestoreIdentity(normalBanks, mosaic.First, mosaic.Count, PaintTextures.BankSize);
+            if (ranges != null && hasNormals) ranges.RestoreIdentity(normalBanks, mosaic.First, mosaic.Count, PaintTextures.BankSize);
             using (new OcbTextureUtils.ResetQualitySettings())
             {
                 foreach (TextureCopy copy in copies)
@@ -533,11 +534,7 @@ internal static class CustomTexturesReload
                     plan.Excluded[i] = i < mosaic.First || i >= mosaic.First + mosaic.Count;
             return plan;
         }
-        finally
-        {
-            commands.Release();
-            foreach (Texture texture in temporary) UnityEngine.Object.Destroy(texture);
-        }
+        finally { commands.Release(); }
     }
 
     private static void AddCopy(List<TextureCopy> copies, List<Texture> temporary,
@@ -546,9 +543,8 @@ internal static class CustomTexturesReload
     {
         Texture2DArray destination = PaintTextures.GetSlice(atlas, channel, virtualSlice, out int slice);
         Texture texture = source != null
-            ? OcbTextureUtils.LoadTextureSource(source, index, channel == 1, out int sourceSlice)
+            ? OcbTextureUtils.LoadTile(source, index, channel == 1, destination, temporary, out int sourceSlice)
             : OcbTextureUtils.LoadTexture(OcbCustomTextures.CommonBundle, fallback, out sourceSlice);
-        if (texture != null && source != null && !source.Path.IsBundle) temporary.Add(texture);
         bool destinationMatched = texture is Texture2D exact &&
             exact.format == destination.format && exact.width == destination.width &&
             exact.height == destination.height && exact.mipmapCount == destination.mipmapCount;
@@ -662,16 +658,7 @@ internal static class CustomTexturesReload
         PaintNormalRanges normalRanges = bc5 ? PaintNormalRanges.Get(banks[0]) : null;
         try
         {
-            if (asset.Path.IsBundle)
-            {
-                Texture source = OcbTextureUtils.LoadTexture(asset.Path.BundlePath, asset.Assets[0], out int sourceSlice);
-                image = source as Texture2D;
-                if (image == null || sourceSlice != 0)
-                    throw new InvalidOperationException("Block paint mosaic source must be a single Texture2D: " + asset.Assets[0]);
-                if (channel == 1 && GraphicsFormatUtility.IsSRGBFormat(image.graphicsFormat))
-                    throw new InvalidOperationException("Block paint mosaic normal source must be imported as linear: " + asset.Assets[0]);
-            }
-            else image = asset.LoadTexture2D(channel == 1, 0, false);
+            image = asset.LoadTexture2D(channel == 1, 0, false);
             if (image.width % mosaic.Width != 0 || image.height % mosaic.Height != 0 ||
                 image.width / mosaic.Width != image.height / mosaic.Height)
                 throw new ArgumentException(string.Format("Block paint mosaic image must contain a {0}x{1} grid of square tiles.", mosaic.Width, mosaic.Height));
@@ -736,7 +723,7 @@ internal static class CustomTexturesReload
         {
             RenderTexture.active = previous;
             if (tile != null) RenderTexture.ReleaseTemporary(tile);
-            if (image != null && !asset.Path.IsBundle) UnityEngine.Object.Destroy(image);
+            if (image != null) UnityEngine.Object.Destroy(image);
             foreach (Texture2D slice in slices) UnityEngine.Object.Destroy(slice);
             foreach (Texture2D input in normalInputs) UnityEngine.Object.Destroy(input);
         }

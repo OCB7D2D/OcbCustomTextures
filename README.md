@@ -47,6 +47,14 @@ mod](https://github.com/OCB7D2D/OcbMicroSplat).
   for grass, `Specular` is still accepted for both
 - For modders: add `<trace-textures value="true"/>` to report paint textures that
   waste memory, loading time or quality
+- For modders: use one large image, texture array or color for a multi-tile paint,
+  instead of listing all tiles
+- For modders: replace single channels of game textures with `<opaque>`, missing
+  channels now keep the original instead of a flat default
+- For modders: remove `<opaque-texture>`, use `<opaque>` with the same ID instead
+- For modders: accept bundle textures that are 2, 4 or more times too large
+- For modders: use `@modfolder` for every image file in a list
+- Fix blurry image files at reduced quality and worlds not loading with some of them
 - Prefix log messages with the mod name
 - Replace the `deferred` and `immediate` smoothing settings with `gpu` and `cpu`
 - For modders: keep `ct grasshelper` running when an image cannot be decoded

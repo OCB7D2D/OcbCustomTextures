@@ -552,10 +552,6 @@ internal static class PaintShader
         MosaicSliceCount = 0;
     }
 
-    /// <summary>Reapplies cached world mosaic overrides after shader configuration is restored.</summary>
-    internal static void RestoreMosaicConfiguration()
-        => PaintMosaicOverrides.Configure(WorldConfiguration);
-
     /// <summary>Loads world shader and mosaic settings before paint-atlas initialization, then applies them when assets are ready.</summary>
     [HarmonyPatch(typeof(WorldGlobalFromXml), "Load")]
     private static class WorldGlobalFromXmlLoad
@@ -567,7 +563,8 @@ internal static class PaintShader
             ParseConfiguration(root);
             WorldConfiguration = root == null ? null : new XElement(root);
             HasWorldConfiguration = true;
-            PaintMosaicOverrides.Configure(root);
+            if (root?.Element("opaque-texture") != null)
+                Log.Error("[OcbCustomTextures] <opaque-texture> in worldglobal.xml is no longer supported, use <opaque> with the same id in painting.xml.");
             __state = null;
             LocalPlayerUI ui = LocalPlayerUI.primaryUI;
             if (PaintTextures.InitializationPending &&

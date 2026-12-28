@@ -101,7 +101,7 @@ internal static class PaintNormalSmoothing
         progress?.Update(0, groups.Count, true);
         foreach (var group in groups)
         {
-            bool invalid = PaintMosaicOverrides.HasNormalOverride(group.First);
+            bool invalid = false;
             for (int i = 0; i < group.Count; i++)
                 invalid |= plan.Excluded[group.First + i];
             // Tiles read back from the banks were already processed.

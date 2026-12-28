@@ -56,10 +56,19 @@ public class TextureConfig
     // Number of texture slots (for block paints)
     // Some mesh atlases support texture tiling
     // Can be used to basically get 1k textures
-    public readonly int Length;
+    public int Length;
+
+    // Replaces a game texture, and keeps the channels it does not specify
+    public readonly bool IsOverride;
+
+    // Whether `w` or `h` are given
+    public readonly bool HasSize;
 
     // ####################################################################
     // ####################################################################
+
+    // Only the size of an existing texture
+    public TextureConfig(UVRectTiling texture) => tiling = texture;
 
     public TextureConfig(XElement xml, DynamicProperties props, bool grass = false)
     {
@@ -70,7 +79,12 @@ public class TextureConfig
 
         if (!xml.HasAttribute("id") || string.IsNullOrWhiteSpace(xml.GetAttribute("id")))
             throw new ArgumentException("Mandatory attribute `id` must not be empty.", nameof(xml));
-        if (!props.Contains("Albedo") && !props.Contains("Diffuse")) throw new Exception("Mandatory property `Albedo` missing");
+        // Numeric block paint IDs can replace single channels of a game texture
+        IsOverride = !grass && long.TryParse(xml.GetAttribute("id"), NumberStyles.Integer, CultureInfo.InvariantCulture, out long _);
+        bool albedo = props.Contains("Albedo") || props.Contains("Diffuse");
+        if (IsOverride && !albedo && !props.Contains("Normal") && !props.Contains("MOER") && !props.Contains("Specular"))
+            throw new Exception("Block paint '" + xml.GetAttribute("id") + "' needs an `Albedo`, `Normal` or `MOER` property");
+        if (!IsOverride && !albedo) throw new Exception("Mandatory property `Albedo` missing");
         // if (!props.Contains("Normal")) throw new Exception("Mandatory property `Normal` missing");
         // if (!props.Contains("Material")) throw new Exception("Mandatory property `Material` missing");
 
@@ -97,6 +111,7 @@ public class TextureConfig
         if (!TryParsePositiveInt(xml, "blockw", 1, out int blockW) ||
             !TryParsePositiveInt(xml, "blockh", 1, out int blockH))
             throw new ArgumentException("Block paint texture blockw and blockh must be positive integers.", ID);
+        HasSize = xml.HasAttribute("w") || xml.HasAttribute("h");
         tiling.uv = new Rect(uvX, uvY, uvWidth, uvHeight);
         tiling.blockW = blockW;
         tiling.blockH = blockH;
@@ -115,8 +130,7 @@ public class TextureConfig
         
         string Albedo = props.Contains("Albedo") ?
             props.GetString("Albedo") : props.GetString("Diffuse");
-        this.Albedo = new TextureAssetUrl(Albedo);
-        this.Length = this.Albedo.Assets.Length;
+        if (albedo) this.Albedo = new TextureAssetUrl(Albedo);
 
         string Normal = props.Contains("Normal") ?
             props.GetString("Normal") : null;
@@ -130,12 +144,46 @@ public class TextureConfig
         if (grass) AOST = packedUrl;
         else MOER = packedUrl;
 
-        if (this.Normal != null && this.Normal.Assets.Length != this.Length)
-            throw new Exception("Amount of normal maps different than albedo maps!");
-        if (packedUrl != null && packedUrl.Assets.Length != this.Length)
-            throw new Exception("Amount of " + packedName + " maps different than albedo maps!");
+        // The size of a game texture is only known once its atlas is
+        if (!IsOverride) SetTiles(!grass && TryGetMosaicSize(out int columns, out int rows)
+            ? new Vector2Int(columns, rows) : Vector2Int.zero);
 
         tiling.index = -1;
+    }
+
+    /// <summary>Lets single entries stand for all tiles, and checks that all channels have the same amount.</summary>
+    /// <param name="size">The columns and rows of the paint, or zero if they are not known.</param>
+    public void SetTiles(Vector2Int size)
+    {
+        TextureAssetUrl[] sources = { Albedo, Normal, MOER ?? AOST };
+        Length = 0;
+        foreach (TextureAssetUrl source in sources)
+        {
+            if (source == null) continue;
+            source.ExpandTiles(size.x, size.y);
+            Length = Math.Max(Length, source.Assets.Length);
+        }
+        string[] names = { "albedo", "normal", AOST != null ? "AOST" : "MOER" };
+        for (int i = 0; i < sources.Length; i++)
+            if (sources[i] != null && sources[i].Assets.Length != Length)
+                throw new InvalidOperationException(string.Format("Texture '{0}' has {1} {2} maps, but {3} in another channel.",
+                    ID, sources[i].Assets.Length, names[i], Length));
+    }
+
+    // Texture arrays can't have more slices than this
+    public const int MaxMosaicTiles = 2048;
+
+    /// <summary>Gets the tiles of the mosaic, unless its size is not a whole number of tiles.</summary>
+    public bool TryGetMosaicSize(out int columns, out int rows)
+    {
+        columns = rows = 0;
+        double width = Math.Round(tiling.uv.width), height = Math.Round(tiling.uv.height);
+        if (width < 1 || height < 1 || width * height > MaxMosaicTiles ||
+            Math.Abs(tiling.uv.width - width) > 0.001 ||
+            Math.Abs(tiling.uv.height - height) > 0.001) return false;
+        columns = (int)width;
+        rows = (int)height;
+        return true;
     }
 
     private static bool TryParseFiniteFloat(XElement xml, string attribute,
