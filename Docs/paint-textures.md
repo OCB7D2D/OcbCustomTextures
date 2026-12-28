@@ -290,6 +290,13 @@ fails if multiple banks are required.
 
 ### Normal conversion and smoothing
 
+BC3 compression leaves blocky steps in shallow normals, which show up in
+reflections on glossy paints. This is the edge of a sun reflection on polished
+marble with smoothing off (left) and with the settings of the mod (right):
+
+![Reflection on marble without and with
+smoothing](../Screens/paint-normal-smoothing.png)
+
 When supported by the graphics API and shader bundle, normal maps are converted
 to BC5. BC5 uses the same 16 bytes per 4 × 4 block as BC3, but preserves the
 two normal components separately. Conversion cannot recover details already
@@ -303,12 +310,13 @@ it applies only to mosaics that have `NormalBlur` or `NormalStrength`, or a
 source more precise than BC3 and BC5, such as a PNG file or an uncompressed
 or BC7 bundle texture.
 
-Configure the global conversion/smoothing behavior in `Config/painting.xml`:
+Configure the global conversion/smoothing behavior in `Config/painting.xml`. The
+mod comes with these settings:
 
 ```xml
 <configs>
 	<prepend xpath="/paints">
-		<normal-smoothing value="gpu" filter="bilateral"/>
+		<normal-smoothing value="gpu" filter="bilateral" strength="0.8" radius="5"/>
 	</prepend>
 </configs>
 ```
@@ -325,12 +333,29 @@ All three finish before loading continues. Use `cpu` to rule out the
 direct GPU copy when troubleshooting. `gpu` falls back to it where the
 graphics device cannot copy the blocks directly, including on Metal.
 
-The default filter is `gaussian`; `bilateral` preserves edges better but uses
-more GPU work and requires the updated shader bundle. The world loading screen
-shows normal preparation and mosaic processing progress. In-game texture
-quality changes repeat the processing before the reload returns, and a final
-log message reports the overall duration after all texture arrays have
-reloaded. If required hardware or shader support is unavailable, the original
+Without a `filter`, `gaussian` is used; `bilateral` preserves edges better but
+uses more GPU work and requires the updated shader bundle. Two optional
+attributes tune the filter:
+
+| Attribute | Values | Meaning |
+| --- | --- | --- |
+| `strength` | `0` to `1`, `0.5` if omitted | How much of the smoothed normal is mixed in. The rest stays unfiltered, so low values leave the blocks visible. |
+| `radius` | `1` to `8`; if omitted, `1` for `gaussian` and `3` for `bilateral` | Pixels read in each direction: `1` covers 3 × 3 pixels, `3` covers 7 × 7 and `8` covers 17 × 17. |
+
+High values also remove very fine relief, such as the grain of plaster; lower
+them to keep it. Prefer `bilateral` for high values, as `gaussian` blurs edges
+like brick joints too. To smooth only a few paints more strongly, use
+`NormalBlur` instead, see below.
+
+The same reflection with other filters, strengths and radii:
+
+![Reflection on marble with eleven smoothing
+settings](../Screens/paint-normal-smoothing-options.png)
+
+The world loading screen shows normal preparation and mosaic processing
+progress. In-game texture quality changes repeat the processing before the reload
+returns, and a final log message reports the overall duration after all texture
+arrays have reloaded. If required hardware or shader support is unavailable, the original
 format is kept and a warning is logged.
 
 A custom paint can request additional normal treatment:

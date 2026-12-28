@@ -176,7 +176,7 @@ internal static class PaintNormalRangeProcessor
                             int prepare = PaintNormalPipeline.GetKernel(shader, "PrepareRangeTile");
                             shader.SetBuffer(prepare, "MosaicPixels", pixels);
                             shader.SetBuffer(prepare, "PreparedPixels", filtered);
-                            shader.SetFloat("Smoothing", 0.5f);
+                            PaintNormalPipeline.SetSmoothing(shader);
                             for (int i = 0; i < group.Count; i++)
                             {
                                 // Tiles read back from the banks were already processed.

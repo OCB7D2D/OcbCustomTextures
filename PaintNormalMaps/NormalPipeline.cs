@@ -21,6 +21,19 @@ internal static class PaintNormalPipeline
     public static SmoothingMode Mode { get; set; } = SmoothingMode.Gpu;
     internal static SmoothingFilter Filter { get; set; } = SmoothingFilter.Gaussian;
 
+    // How much of the filtered normal is mixed in, and how many pixels the filter
+    // reads in each direction. Zero selects the default radius of the filter.
+    internal const float DefaultStrength = 0.5f;
+    internal const int MaxRadius = 8;
+    internal static float Strength { get; set; } = DefaultStrength;
+    internal static int Radius { get; set; }
+
+    internal static void SetSmoothing(ComputeShader shader)
+    {
+        shader.SetFloat("Smoothing", Strength);
+        shader.SetInt("SmoothingRadius", Radius > 0 ? Radius : Filter == SmoothingFilter.Bilateral ? 3 : 1);
+    }
+
     private static readonly Dictionary<ComputeShader, Dictionary<string, int>> Kernels
         = new Dictionary<ComputeShader, Dictionary<string, int>>();
 

@@ -180,6 +180,8 @@ public static class PaintTextures
         PaintConfigs.Clear();
         PaintNormalPipeline.Mode = PaintNormalPipeline.SmoothingMode.Gpu;
         PaintNormalPipeline.Filter = PaintNormalPipeline.SmoothingFilter.Gaussian;
+        PaintNormalPipeline.Strength = PaintNormalPipeline.DefaultStrength;
+        PaintNormalPipeline.Radius = 0;
         PaintSourceCheck.Trace = false;
         PaintSourceCheck.Unusable.Clear();
         PaintNormalTreatment.Parse(root);
@@ -205,6 +207,25 @@ public static class PaintTextures
                         !Enum.IsDefined(typeof(PaintNormalPipeline.SmoothingFilter), filter))
                         throw new InvalidOperationException("Invalid block paint normal smoothing filter: " + filterValue + ". Use gaussian or bilateral.");
                     PaintNormalPipeline.Filter = filter;
+                }
+                string strengthValue = (string)el.Attribute("strength");
+                if (strengthValue != null)
+                {
+                    if (!float.TryParse(strengthValue, System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float strength) ||
+                        !(strength >= 0f && strength <= 1f))
+                        throw new InvalidOperationException("Invalid block paint normal smoothing strength: " + strengthValue + ". Use a number from 0 to 1.");
+                    PaintNormalPipeline.Strength = strength;
+                }
+                string radiusValue = (string)el.Attribute("radius");
+                if (radiusValue != null)
+                {
+                    if (!int.TryParse(radiusValue, System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture, out int radius) ||
+                        radius < 1 || radius > PaintNormalPipeline.MaxRadius)
+                        throw new InvalidOperationException("Invalid block paint normal smoothing radius: " + radiusValue +
+                            ". Use a whole number from 1 to " + PaintNormalPipeline.MaxRadius + ".");
+                    PaintNormalPipeline.Radius = radius;
                 }
                 PaintNormalPipeline.Mode = mode;
                 continue;

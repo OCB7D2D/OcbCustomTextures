@@ -168,7 +168,7 @@ internal static class PaintNormalSmoothing
                                 shader.SetBuffer(encode, "Blocks", encoded);
                                 shader.SetInt("BlocksX", bx);
                                 shader.SetInt("BlocksY", by);
-                                shader.SetFloat("Smoothing", 0.5f);
+                                PaintNormalPipeline.SetSmoothing(shader);
                                 for (int i = 0; i < group.Count; i++)
                                     if (outputs[i] != null)
                                     {
